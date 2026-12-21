@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Six-Gate Graduation Verifier, Single-Use Lockbox Opener & Honest Circuit Breaker.
+
+Verifies ALL 6 mandatory Graduation Gate checks:
+  1. anchor_backbone_verified: Anchor baseline logged + locked/.sealed intact
+  2. verified_improvement_over_anchor: best_exp != anchor, Nested OOF gain > 0, Bootstrap CI > 0, fold win >= 60%
+  3. plateau_and_loo_verified: Plateau passed (if parametric) + LOO ablation clean (or single atomic step)
+  4. sanity_and_parity_verified: verify_report.json PASS (parity < 1e-5, distribution OK, zero lockbox leak)
+  5. final_redteam_audit_passed: Codex final_graduation audit verdict == AUDIT_PASS & high_severity == 0
+  6. lockbox_and_cv_lb_aligned: cv_broken == false AND (if N >= 5000) one-time 10% Lockbox gain > 0
+
+Also enforces honest budget circuit breakers (`NO_VERIFIED_IMPROVEMENT`) so AGY never
+fakes a graduation or spins forever burning compute.
+
+Usage:
+  Check status (and optionally open Lockbox once when checks 1-5 are green):
+    python3 scripts/check_graduation.py --comp-dir DIR [--loo-json PATH | --single-step] \
+        [--final-audit-json PATH] [--open-lockbox] [--evaluate-breaker]
+  Update pivot / supplement counters cleanly:
+    python3 scripts/check_graduation.py --comp-dir DIR --record-pivot
+    python3 scripts/check_graduation.py --comp-dir DIR --record-supplement
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import pathlib
+import sys
+from typing import Any, Dict, List
+
+import numpy as np
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+import common_io as cio  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify 6-Gate Graduation, open Lockbox once, or evaluate budget breaker")
+    parser.add_argument("--comp-dir", required=True)
+    parser.add_argument("--loo-json", default="")
+    parser.add_argument("--single-step", action="store_true", help="Allow skipping LOO when candidate is a single atomic step")
+    parser.add_argument("--final-audit-json", default="")
+    parser.add_argument("--open-lockbox", action="store_true")
+    parser.add_argument("--evaluate-breaker", action="store_true")
+    parser.add_argument("--record-pivot", action="store_true")
+    parser.add_argument("--record-supplement", action="store_true")
+    args = parser.parse_args()
+
+    comp_dir = pathlib.Path(args.comp_dir).resolve()
+    cfg = cio.load_json(comp_dir / "competition_config.json")
+    state_path = comp_dir / "state" / "loop_state.json"
+    state = cio.load_json(state_path)
+
+    if args.record_pivot:
+        state["pivot_cycles_used"] = int(state.get("pivot_cycles_used", 0)) + 1
+        state["consecutive_no_gain"] = 0
+        state["report_rendered_for_latest_state"] = False
+        cio.save_json(state_path, state)
+        print(json.dumps({"pivot_cycles_used": state["pivot_cycles_used"]}, indent=2))
+        return 0
+
+    if args.record_supplement:
+        state["supplement_train_runs_used"] = int(state.get("supplement_train_runs_used", 0)) + 1
+        state["report_rendered_for_latest_state"] = False
+        cio.save_json(state_path, state)
+        print(json.dumps({"supplement_train_runs_used": state["supplement_train_runs_used"]}, indent=2))
+        return 0
+
+    val_cfg = cfg.get("validation", {})
+    budget_cfg = cfg.get("budget", {})
+    min_fold_ratio = float(val_cfg.get("min_fold_improve_ratio", 0.60))
+
+    anchor_id = state.get("anchor_exp_id")
+    best_id = state.get("best_exp_id")
+
+    checks: Dict[str, Dict[str, Any]] = {}
+    missing: List[str] = []
+
+    # Check 1: Anchor & Sealed locked/
+    seal_ok, seal_mismatches = cio.verify_locked_seal(comp_dir)
+    c1_ok = bool(anchor_id and seal_ok)
+    checks["anchor_backbone_verified"] = {
+        "ok": c1_ok,
+        "anchor_exp_id": anchor_id,
+        "locked_seal_ok": seal_ok,
+        "mismatches": seal_mismatches,
+    }
+    if not c1_ok:
+        missing.append("anchor_backbone_verified")
+
+    # Load best experiment artifacts if available
+    best_eval = None
+    best_verify = None
+    if best_id:
+        ep = comp_dir / "experiments" / best_id / "eval_report.json"
+        vp = comp_dir / "experiments" / best_id / "verify_report.json"
+        if ep.exists():
+            best_eval = cio.load_json(ep)
+        if vp.exists():
+            best_verify = cio.load_json(vp)
+
+    # Check 2: Verified improvement over anchor (Nested OOF + Bootstrap CI > 0 + fold majority)
+    c2_ok = False
+    if best_id and anchor_id and best_id != anchor_id and best_eval is not None:
+        c2_ok = bool(
+            best_eval.get("verdict") in ("VERIFIED_BEST", "VERIFIED_KEEP")
+            and float(best_eval.get("delta_vs_anchor", 0.0)) > 0.0
+            and bool((best_eval.get("bootstrap") or {}).get("significant_gain", False))
+            and float(best_eval.get("fold_win_ratio", 0.0)) >= min_fold_ratio
+        )
+    checks["verified_improvement_over_anchor"] = {
+        "ok": c2_ok,
+        "best_exp_id": best_id,
+        "anchor_exp_id": anchor_id,
+        "verdict": best_eval.get("verdict") if best_eval else None,
+        "delta_vs_anchor": best_eval.get("delta_vs_anchor") if best_eval else None,
+        "bootstrap_significant": (best_eval.get("bootstrap") or {}).get("significant_gain") if best_eval else None,
+        "fold_win_ratio": best_eval.get("fold_win_ratio") if best_eval else None,
+    }
+    if not c2_ok:
+        missing.append("verified_improvement_over_anchor")
+
+    # Check 3: Plateau & Leave-One-Out Ablation
+    plateau_ok = True
+    if best_eval and best_eval.get("has_tunable_params"):
+        plateau_ok = bool((best_eval.get("plateau") or {}).get("passed", False))
+    elif best_eval is None:
+        plateau_ok = False
+
+    loo_ok = bool(state.get("loo_ablation_passed", False))
+    loo_source = "state_cached" if loo_ok else None
+    if args.loo_json:
+        loo_data = cio.load_json(pathlib.Path(args.loo_json).resolve())
+        loo_ok = bool(loo_data.get("ablation_clean", False))
+        loo_source = str(pathlib.Path(args.loo_json).resolve())
+        state["loo_ablation_passed"] = loo_ok
+    elif best_id and (comp_dir / "experiments" / best_id / "loo_ablation.json").exists():
+        loo_data = cio.load_json(comp_dir / "experiments" / best_id / "loo_ablation.json")
+        loo_ok = bool(loo_data.get("ablation_clean", False))
+        loo_source = str((comp_dir / "experiments" / best_id / "loo_ablation.json").resolve())
+        state["loo_ablation_passed"] = loo_ok
+    elif args.single_step and c2_ok:
+        loo_ok = True
+        loo_source = "single_atomic_step"
+        state["loo_ablation_passed"] = True
+
+    c3_ok = bool(plateau_ok and loo_ok)
+    checks["plateau_and_loo_verified"] = {
+        "ok": c3_ok,
+        "plateau_ok": plateau_ok,
+        "loo_ok": loo_ok,
+        "loo_source": loo_source,
+    }
+    if not c3_ok:
+        missing.append("plateau_and_loo_verified")
+
+    # Check 4: Sanity, Parity (<1e-5), Distribution & Zero Lockbox Leak
+    c4_ok = False
+    if best_verify is not None:
+        c4_ok = bool(
+            best_verify.get("status") == "PASS"
+            and bool((best_verify.get("checks") or {}).get("inference_parity", {}).get("ok", False))
+            and bool((best_verify.get("checks") or {}).get("lockbox_static_scan", {}).get("ok", False))
+        )
+    checks["sanity_and_parity_verified"] = {
+        "ok": c4_ok,
+        "verify_status": best_verify.get("status") if best_verify else None,
+        "parity": (best_verify.get("checks") or {}).get("inference_parity") if best_verify else None,
+    }
+    if not c4_ok:
+        missing.append("sanity_and_parity_verified")
+
+    # Check 5: Final Codex Red-Team Audit (AUDIT_PASS & high_severity == 0)
+    audit_path = None
+    if args.final_audit_json:
+        audit_path = pathlib.Path(args.final_audit_json).resolve()
+    elif best_id and (comp_dir / "experiments" / best_id / "final_audit.json").exists():
+        audit_path = (comp_dir / "experiments" / best_id / "final_audit.json").resolve()
+
+    c5_ok = False
+    audit_summary = None
+    if audit_path and audit_path.exists():
+        ad = cio.load_json(audit_path)
+        c5_ok = bool(
+            ad.get("exp_id") == best_id
+            and ad.get("audit_mode") == "final_graduation"
+            and ad.get("verdict") == "AUDIT_PASS"
+            and int(ad.get("high_severity_count", 1)) == 0
+        )
+        audit_summary = {
+            "verdict": ad.get("verdict"),
+            "high_severity_count": ad.get("high_severity_count"),
+            "medium_severity_count": ad.get("medium_severity_count"),
+            "path": str(audit_path),
+        }
+        if c5_ok:
+            state["final_audit_passed"] = True
+            state["final_audit_exp_id"] = best_id
+    elif state.get("final_audit_passed") and state.get("final_audit_exp_id") == best_id and best_id:
+        c5_ok = True
+        audit_summary = {"cached": True, "exp_id": best_id}
+
+    checks["final_redteam_audit_passed"] = {"ok": c5_ok, "audit": audit_summary}
+    if not c5_ok:
+        missing.append("final_redteam_audit_passed")
+
+    # Check 6: CV-LB alignment & Single-Use 10% Lockbox Verification
+    cv_broken = bool(state.get("cv_broken", False))
+    y_true, folds, _ = cio.load_folds(comp_dir, cfg)
+    lockbox = cio.load_lockbox(comp_dir, len(y_true))
+    lb_enabled = bool(lockbox.get("enabled", False))
+    lb_ok = False
+    lb_info: Dict[str, Any] = {"enabled": lb_enabled, "cv_broken": cv_broken}
+
+    if cv_broken:
+        lb_ok = False
+        lb_info["error"] = "CV_BROKEN"
+    elif not lb_enabled:
+        lb_ok = True
+        lb_info["note"] = "Lockbox disabled (n_samples < lockbox_min_samples); Nested CV + Bootstrap applies."
+    else:
+        already_opened_for_best = (
+            state.get("lockbox_opened_exp_id") == best_id and state.get("lockbox_passed") is not None
+        )
+        if already_opened_for_best:
+            lb_ok = bool(state.get("lockbox_passed"))
+            lb_info["cached_result"] = state.get("lockbox_result")
+        elif args.open_lockbox:
+            # Guard: only open lockbox once checks 1-5 are green!
+            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok):
+                lb_ok = False
+                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5 must ALL pass before opening the 10% Lockbox."
+            else:
+                opens_used = int(state.get("lockbox_opens_used", 0))
+                max_opens = int(lockbox.get("max_opens", val_cfg.get("lockbox_max_opens", 1)))
+                if opens_used >= max_opens:
+                    lb_ok = False
+                    lb_info["error"] = f"LOCKBOX_OPEN_QUOTA_EXHAUSTED ({opens_used}/{max_opens})"
+                else:
+                    metric_mod = cio.load_locked_metric(comp_dir)
+                    higher_is_better = bool(getattr(metric_mod, "HIGHER_IS_BETTER", cfg.get("higher_is_better", False)))
+                    lb_idx = np.asarray(lockbox["lockbox_indices"], dtype=np.int64)
+                    best_oof = cio.load_array(pathlib.Path(state["best_oof_path"]))
+                    anchor_oof = cio.load_array(pathlib.Path(state["anchor_oof_path"]))
+
+                    lb_best = float(metric_mod.compute_metric(y_true[lb_idx], best_oof[lb_idx]))
+                    lb_anchor = float(metric_mod.compute_metric(y_true[lb_idx], anchor_oof[lb_idx]))
+                    lb_delta = cio.signed_delta(lb_best, lb_anchor, higher_is_better)
+                    lb_passed = lb_delta > 0.0
+
+                    lb_res = {
+                        "opened_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "exp_id": best_id,
+                        "n_lockbox_samples": int(len(lb_idx)),
+                        "lockbox_anchor_score": lb_anchor,
+                        "lockbox_best_score": lb_best,
+                        "lockbox_delta_vs_anchor": lb_delta,
+                        "passed": lb_passed,
+                    }
+                    state["lockbox_opened"] = True
+                    state["lockbox_opens_used"] = opens_used + 1
+                    state["lockbox_opened_exp_id"] = best_id
+                    state["lockbox_passed"] = lb_passed
+                    state["lockbox_result"] = lb_res
+                    lb_ok = lb_passed
+                    lb_info["opened_now"] = lb_res
+                    if not lb_passed:
+                        lb_info["error"] = "LOCKBOX_OVERFIT_REJECTED"
+        else:
+            lb_ok = False
+            lb_info["note"] = "Pass --open-lockbox once checks 1-5 are green to perform single-use Lockbox verification."
+
+    checks["lockbox_and_cv_lb_aligned"] = {"ok": lb_ok, "details": lb_info}
+    if not lb_ok:
+        missing.append("lockbox_and_cv_lb_aligned")
+
+    # Determine graduation status & honest circuit breakers
+    grad_passed = len(missing) == 0
+    if grad_passed:
+        state["graduation_status"] = "GRADUATION_PASS"
+        state["phase"] = "PHASE_4_READY_FOR_USER_SUBMIT"
+    else:
+        state["graduation_status"] = "LOCKBOX_OVERFIT_REJECTED" if (lb_enabled and state.get("lockbox_passed") is False) else "PENDING"
+
+    state["graduation_missing_checks"] = missing
+
+    # Evaluate budget / honest stop circuit breaker
+    breaker_reason = state.get("circuit_breaker_status", "NONE")
+    if args.evaluate_breaker and not grad_passed:
+        max_exps = int(budget_cfg.get("max_experiments", 20))
+        max_hours = float(budget_cfg.get("max_hours", 4.0))
+        max_no_gain = int(budget_cfg.get("max_consecutive_no_gain", 5))
+        max_pivots = int(budget_cfg.get("max_pivot_cycles", 1))
+
+        started = datetime.datetime.fromisoformat(state["started_at_utc"])
+        elapsed_hours = (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() / 3600.0
+
+        if state.get("cv_broken"):
+            breaker_reason = "CV_BROKEN"
+        elif state.get("lockbox_passed") is False:
+            breaker_reason = "NO_VERIFIED_IMPROVEMENT_LOCKBOX_REJECTED"
+        elif int(state.get("experiments_run", 0)) >= max_exps:
+            breaker_reason = "NO_VERIFIED_IMPROVEMENT_MAX_EXPERIMENTS"
+        elif elapsed_hours >= max_hours:
+            breaker_reason = "NO_VERIFIED_IMPROVEMENT_MAX_HOURS"
+        elif (
+            int(state.get("consecutive_no_gain", 0)) >= max_no_gain
+            and int(state.get("pivot_cycles_used", 0)) >= max_pivots
+        ):
+            breaker_reason = "NO_VERIFIED_IMPROVEMENT_SATURATED"
+
+        state["circuit_breaker_status"] = breaker_reason
+
+    state["report_rendered_for_latest_state"] = False
+    cio.save_json(state_path, state)
+
+    out = {
+        "graduation_status": state["graduation_status"],
+        "circuit_breaker_status": state["circuit_breaker_status"],
+        "missing_checks": missing,
+        "checks": checks,
+    }
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0 if grad_passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+"""End-to-End Automated Verification Suite for agy2cdx.
+
+Verifies every critical engineering guarantee without hitting live Kaggle/Codex APIs:
+  1. PreToolUse Hook: force_ask on all submit/push/upload vectors; deny on locked/ & ledgers.
+  2. Stop Hook: blocks premature stop until GRADUATION_PASS + render_report.py; allows USER_CANCELED & non-Kaggle.
+  3. Codex Credential Scrubbing & Title-Blind Notebook Hype Redaction.
+  4. Full N=6000 Competition Flow:
+     - Phase 0 sealing + 10% Lockbox creation
+     - Inference parity bug detection (< 1e-5)
+     - Lockbox static contamination detection
+     - Sharp-spike overfit rejection via Plateau Check
+     - Genuine flat-plateau Nested CV sweep + SUSPICIOUS_JUMP -> Codex audit promotion
+     - Leave-One-Out Ablation catching redundant steps
+     - Refusal to open Lockbox prematurely, then single-use Lockbox PASS & GRADUATION_PASS
+     - Machine truth report rendering (unmodified ledger including rejections)
+     - Gated submit_kaggle.sh dry-run
+  5. CV-LB Divergence -> CV_BROKEN breaker.
+  6. Tricks Vault promotion gate (rejects broken contract / failed audit; promotes clean winner into temp vault).
+  7. install_guards.sh non-destructive merge/status/uninstall & preflight_autodl.sh.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+HOOKS_DIR = REPO_ROOT / "hooks"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import param_sweep  # noqa: E402
+
+
+def run(cmd: list[str], cwd: pathlib.Path | None = None, env: dict | None = None, stdin_text: str | None = None):
+    merged_env = dict(os.environ)
+    if env:
+        merged_env.update(env)
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else str(REPO_ROOT),
+        env=merged_env,
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_pre_tool_guard(comp_dir: pathlib.Path) -> None:
+    print("[TEST 1] PreToolUse Hook (force_ask submit + deny locked/ & ledgers)...")
+    guard = [sys.executable, str(HOOKS_DIR / "pre_tool_guard.py")]
+
+    # All external submission/push/upload vectors MUST return force_ask
+    submit_cmds = [
+        "kaggle competitions submit -c foo -f sub.csv -m hi",
+        "kaggle c submit -c foo -f sub.csv -m hi",
+        "kaggle kernels push -p ./submission_kernel",
+        "python3 scripts/submit_kernel.py --kernel-dir k",
+        "python3 scripts/upload_dataset.py --dir d",
+        f"bash {SCRIPTS_DIR}/submit_kaggle.sh --comp-dir {comp_dir} --exp-id exp1 --message m",
+        "kaggle datasets create -p ./ds",
+    ]
+    for cmd in submit_cmds:
+        payload = {
+            "toolCall": {"id": "1", "name": "run_command", "args": {"CommandLine": cmd}},
+            "cwd": str(comp_dir),
+            "workspacePaths": [str(comp_dir)],
+        }
+        r = run(guard, stdin_text=json.dumps(payload))
+        assert r.returncode == 0, r.stderr
+        out = json.loads(r.stdout)
+        assert out.get("decision") == "force_ask", f"Expected force_ask for '{cmd}', got {out}"
+
+    # Direct write_file to machine ledgers MUST be denied
+    for bad_path in (
+        str(comp_dir / "registry" / "experiments.jsonl"),
+        str(comp_dir / "registry" / "lb_anchors.jsonl"),
+        str(comp_dir / "state" / "loop_state.json"),
+    ):
+        payload = {
+            "toolCall": {"id": "2", "name": "write_file", "args": {"Path": bad_path}},
+            "cwd": str(comp_dir),
+            "workspacePaths": [str(comp_dir)],
+        }
+        r = run(guard, stdin_text=json.dumps(payload))
+        out = json.loads(r.stdout)
+        assert out.get("decision") == "deny", f"Expected deny on ledger '{bad_path}', got {out}"
+
+    # Direct edit_file to sealed locked/ MUST be denied
+    payload = {
+        "toolCall": {"id": "3", "name": "edit_file", "args": {"Path": str(comp_dir / "locked" / "metric.py")}},
+        "cwd": str(comp_dir),
+        "workspacePaths": [str(comp_dir)],
+    }
+    r = run(guard, stdin_text=json.dumps(payload))
+    out = json.loads(r.stdout)
+    assert out.get("decision") == "deny", f"Expected deny on sealed locked/metric.py, got {out}"
+
+    # Shell redirect into locked/ or ledger MUST be denied
+    for bad_shell in (
+        "echo hacked > locked/metric.py",
+        "echo '{}' >> registry/experiments.jsonl",
+    ):
+        payload = {
+            "toolCall": {"id": "4", "name": "run_command", "args": {"CommandLine": bad_shell}},
+            "cwd": str(comp_dir),
+            "workspacePaths": [str(comp_dir)],
+        }
+        r = run(guard, stdin_text=json.dumps(payload))
+        out = json.loads(r.stdout)
+        assert out.get("decision") == "deny", f"Expected deny on shell '{bad_shell}', got {out}"
+
+    # Normal harmless command MUST return empty {} (preserves default policy without auto-allowing)
+    payload = {
+        "toolCall": {"id": "5", "name": "run_command", "args": {"CommandLine": "ls -la"}},
+        "cwd": str(comp_dir),
+        "workspacePaths": [str(comp_dir)],
+    }
+    r = run(guard, stdin_text=json.dumps(payload))
+    out = json.loads(r.stdout)
+    assert out == {}, f"Expected empty {{}} for normal command, got {out}"
+    print("  -> PASS")
+
+
+def test_stop_hook(comp_dir: pathlib.Path, non_kaggle_dir: pathlib.Path) -> None:
+    print("[TEST 2] Stop Hook (Graduation Gate enforcement & safety valves)...")
+    stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
+
+    # Non-Kaggle session -> allow immediately
+    r = run(stop, stdin_text=json.dumps({
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(non_kaggle_dir), "workspacePaths": [str(non_kaggle_dir)],
+    }))
+    assert json.loads(r.stdout) == {}, f"Expected allow on non-Kaggle dir, got {r.stdout}"
+
+    # Active ungraduated Kaggle loop -> MUST block stop with decision=continue
+    r = run(stop, stdin_text=json.dumps({
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    out = json.loads(r.stdout)
+    assert out.get("decision") == "continue", f"Expected continue before graduation, got {out}"
+
+    # USER_CANCELED -> MUST allow stop immediately
+    r = run(stop, stdin_text=json.dumps({
+        "executionNum": 0, "terminationReason": "USER_CANCELED",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r.stdout) == {}, f"Expected allow on USER_CANCELED, got {r.stdout}"
+    print("  -> PASS")
+
+
+def test_codex_isolation_and_blind_audit(comp_dir: pathlib.Path) -> None:
+    print("[TEST 3] Codex Credential Scrubbing & Title-Blind Hype Redaction...")
+    spec_path = comp_dir / "tasks" / "dry_spec.md"
+    spec_path.write_text("# Dry Run Spec\n", encoding="utf-8")
+
+    r = run(
+        ["bash", str(SCRIPTS_DIR / "dispatch_codex.sh"), "--comp-dir", str(comp_dir), "--exp-id", "exp_dry", "--task-spec", str(spec_path), "--dry-run"],
+        env={"KAGGLE_API_TOKEN": "FAKE_TOKEN", "KAGGLE_KEY": "FAKE_KEY", "KAGGLE_USERNAME": "FAKE_USER"},
+    )
+    assert r.returncode == 0, r.stderr
+    info = json.loads(r.stdout)
+    assert info["kaggle_api_token_scrubbed"] is True
+    assert info["kaggle_key_scrubbed"] is True
+    assert info["kaggle_username_scrubbed"] is True
+    assert info["kaggle_config_dir_isolated"] is True
+    assert info["kaggle_submit_blocked_rc"] == 126, f"Expected 126 block, got {info}"
+
+    # Title-blind notebook redaction test
+    fake_nb = comp_dir / "public_audits" / "hype_kernel.ipynb"
+    fake_nb.write_text(json.dumps({
+        "cells": [
+            {"cell_type": "markdown", "source": ["# GOLD MEDAL 1st place LB 0.9999 MAGIC BLEND\n"]},
+            {"cell_type": "code", "source": ["pred = 0.63 * sub1 + 0.37 * sub2\n"]},
+        ]
+    }), encoding="utf-8")
+    out_audit = comp_dir / "public_audits" / "hype_audit.json"
+    r2 = run([
+        "bash", str(SCRIPTS_DIR / "audit_codex.sh"),
+        "--mode", "notebook_blind_audit",
+        "--comp-dir", str(comp_dir),
+        "--kernel-ref", "user/hype-kernel",
+        "--notebook-path", str(fake_nb),
+        "--out", str(out_audit),
+        "--dry-run",
+    ])
+    assert r2.returncode == 0, r2.stderr
+    audit_obj = json.loads(out_audit.read_text(encoding="utf-8"))
+    assert audit_obj["hype_redacted_in_prompt"] is True, f"Hype not redacted: {audit_obj}"
+    print("  -> PASS")
+
+
+def test_full_pipeline_and_gates(comp_dir: pathlib.Path, tmp_root: pathlib.Path) -> None:
+    print("[TEST 4] Full N=6000 Competition Pipeline (Lockbox, Parity, Plateau, Audit, LOO, Graduation, Report)...")
+    rng = np.random.default_rng(12345)
+    n_train = 6000
+    n_test = 1500
+    n_folds = 5
+
+    # Ground truth + folds
+    y_true = rng.normal(loc=10.0, scale=2.0, size=n_train)
+    folds = np.arange(n_train) % n_folds
+    rng.shuffle(folds)
+
+    # Write locked/folds.csv and sample_submission.csv
+    folds_csv = comp_dir / "locked" / "folds.csv"
+    with folds_csv.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n_train):
+            w.writerow([i, f"{y_true[i]:.8f}", int(folds[i])])
+
+    sample_sub = comp_dir / "data" / "sample_submission.csv"
+    with sample_sub.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(n_test):
+            w.writerow([f"test_{i}", "0.0"])
+
+    # Create 10% Lockbox & seal locked/
+    r = run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)])
+    assert r.returncode == 0, r.stderr
+    lb_summary = json.loads(r.stdout)
+    assert lb_summary["enabled"] is True and lb_summary["n_lockbox"] == 600
+
+    r = run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"])
+    assert r.returncode == 0, r.stderr
+    r = run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--verify"])
+    assert r.returncode == 0, r.stderr
+
+    # Run PreToolUse & Stop Hook checks now that locked/.sealed exists!
+    test_pre_tool_guard(comp_dir)
+    test_stop_hook(comp_dir, tmp_root / "non_kaggle")
+    test_codex_isolation_and_blind_audit(comp_dir)
+
+    # Anchor predictions: systematically shrunk by 0.85 + moderate noise
+    # True optimal scale is ~1.15 -> large genuine flat plateau!
+    anchor_oof = 0.85 * y_true + rng.normal(0.0, 0.8, size=n_train)
+    y_test_latent = rng.normal(loc=10.0, scale=2.0, size=n_test)
+    anchor_test = 0.85 * y_test_latent + rng.normal(0.0, 0.8, size=n_test)
+
+    exp0_dir = comp_dir / "experiments" / "exp_000_anchor"
+    exp0_dir.mkdir(parents=True, exist_ok=True)
+    np.save(exp0_dir / "oof_pred.npy", anchor_oof)
+    np.save(exp0_dir / "test_pred.npy", anchor_test)
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(exp0_dir / "oof_pred.npy"), "--test", str(exp0_dir / "test_pred.npy"),
+        "--skip-parity-for-anchor",
+    ])
+    assert r.returncode == 0, r.stdout + r.stderr
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(exp0_dir / "oof_pred.npy"), "--is-anchor",
+        "--hypothesis", "Tier A public backbone anchor",
+    ])
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["verdict"] == "ANCHOR_BASELINE"
+
+    # Case A: Inference parity bug MUST FAIL verify_exp.py
+    exp1_dir = comp_dir / "experiments" / "exp_001_bad_parity"
+    exp1_dir.mkdir(parents=True, exist_ok=True)
+    np.save(exp1_dir / "oof_pred.npy", anchor_oof)
+    np.save(exp1_dir / "test_pred.npy", anchor_test)
+    p_idx = np.where(folds == 0)[0]
+    np.save(exp1_dir / "parity_val_indices.npy", p_idx)
+    np.save(exp1_dir / "parity_val_pred.npy", anchor_oof[p_idx] + 1e-3)  # Deliberate bug!
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_bad_parity",
+        "--oof", str(exp1_dir / "oof_pred.npy"), "--test", str(exp1_dir / "test_pred.npy"),
+        "--parity-pred", str(exp1_dir / "parity_val_pred.npy"),
+        "--parity-idx", str(exp1_dir / "parity_val_indices.npy"),
+    ])
+    assert r.returncode != 0, "Parity bug should have failed!"
+    assert "INFERENCE_PARITY_FAIL" in r.stdout
+
+    # Case B: Lockbox static contamination MUST FAIL verify_exp.py
+    exp2_dir = comp_dir / "experiments" / "exp_002_lockbox_cheat"
+    exp2_dir.mkdir(parents=True, exist_ok=True)
+    (exp2_dir / "cheat.py").write_text("x = open('locked/lockbox_idx.json').read()\n", encoding="utf-8")
+    np.save(exp2_dir / "oof_pred.npy", anchor_oof)
+    np.save(exp2_dir / "test_pred.npy", anchor_test)
+    np.save(exp2_dir / "parity_val_indices.npy", p_idx)
+    np.save(exp2_dir / "parity_val_pred.npy", anchor_oof[p_idx])
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_lockbox_cheat",
+        "--oof", str(exp2_dir / "oof_pred.npy"), "--test", str(exp2_dir / "test_pred.npy"),
+        "--parity-pred", str(exp2_dir / "parity_val_pred.npy"),
+        "--parity-idx", str(exp2_dir / "parity_val_indices.npy"),
+    ])
+    assert r.returncode != 0, "Lockbox contamination should have failed!"
+    assert "LOCKBOX_CONTAMINATION" in r.stdout
+
+    # Load search_indices for honest Nested CV sweeps
+    lb_data = json.loads((comp_dir / "locked" / "lockbox_idx.json").read_text(encoding="utf-8"))
+    search_idx = lb_data["search_indices"]
+
+    def rmse_fn(yt, yp):
+        return float(np.sqrt(np.mean((np.asarray(yt) - np.asarray(yp)) ** 2)))
+
+    # Case C: Sharp-spike overfit transform MUST FAIL plateau check & be REJECTED by evaluate.py
+    def needle_spike_transform(preds, params):
+        a = params["alpha"]
+        # Only gives a tiny gain in an ultra-narrow needle [1.148, 1.152]; worsens everywhere else!
+        if abs(a - 1.15) < 0.004:
+            return preds * 1.15
+        return preds * 0.50
+
+    spike_res = param_sweep.nested_param_sweep(
+        base_oof=anchor_oof,
+        base_test=anchor_test,
+        y_true=y_true,
+        folds=folds,
+        transform_fn=needle_spike_transform,
+        search_space={"alpha": {"low": 0.90, "high": 1.40, "steps": 26, "fine_steps": 11}},
+        metric_fn=rmse_fn,
+        higher_is_better=False,
+        search_indices=search_idx,
+    )
+    assert spike_res["summary"]["plateau_passed"] is False, f"Needle spike should fail plateau: {spike_res['summary']}"
+    exp3_dir = comp_dir / "experiments" / "exp_003_spike_overfit"
+    exp3_dir.mkdir(parents=True, exist_ok=True)
+    np.save(exp3_dir / "oof_pred.npy", spike_res["nested_oof"])
+    np.save(exp3_dir / "test_pred.npy", spike_res["transformed_test"])
+    np.save(exp3_dir / "parity_val_pred.npy", spike_res["parity_val_pred"])
+    np.save(exp3_dir / "parity_val_indices.npy", spike_res["parity_val_indices"])
+    (exp3_dir / "sweep_summary.json").write_text(json.dumps(spike_res["summary"], indent=2), encoding="utf-8")
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_spike_overfit",
+        "--oof", str(exp3_dir / "oof_pred.npy"), "--test", str(exp3_dir / "test_pred.npy"),
+        "--parity-pred", str(exp3_dir / "parity_val_pred.npy"),
+        "--parity-idx", str(exp3_dir / "parity_val_indices.npy"),
+    ])
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_spike_overfit",
+        "--oof", str(exp3_dir / "oof_pred.npy"), "--has-tunable-params",
+        "--hypothesis", "Needle spike overfit test",
+    ])
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["verdict"] == "REJECT", f"Expected REJECT on needle spike, got {r.stdout}"
+
+    # Case D: Genuine flat-plateau scale calibration
+    def clean_scale_transform(preds, params):
+        return np.asarray(preds, dtype=np.float64) * float(params["scale"])
+
+    good_res = param_sweep.nested_param_sweep(
+        base_oof=anchor_oof,
+        base_test=anchor_test,
+        y_true=y_true,
+        folds=folds,
+        transform_fn=clean_scale_transform,
+        search_space={"scale": {"low": 0.90, "high": 1.40, "steps": 21, "fine_steps": 11}},
+        metric_fn=rmse_fn,
+        higher_is_better=False,
+        search_indices=search_idx,
+    )
+    assert good_res["summary"]["plateau_passed"] is True, f"Clean plateau should pass: {good_res['summary']}"
+    assert good_res["summary"]["neighbor_pass_ratio"] >= 0.95
+
+    exp4_dir = comp_dir / "experiments" / "exp_004_scale_cal"
+    exp4_dir.mkdir(parents=True, exist_ok=True)
+    np.save(exp4_dir / "oof_pred.npy", good_res["nested_oof"])
+    np.save(exp4_dir / "test_pred.npy", good_res["transformed_test"])
+    np.save(exp4_dir / "parity_val_pred.npy", good_res["parity_val_pred"])
+    np.save(exp4_dir / "parity_val_indices.npy", good_res["parity_val_indices"])
+    (exp4_dir / "sweep_summary.json").write_text(json.dumps(good_res["summary"], indent=2), encoding="utf-8")
+
+    # Also write valid submission CSV
+    sub_csv = comp_dir / "submissions" / "exp_004_scale_cal_submission.csv"
+    with sub_csv.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i, val in enumerate(good_res["transformed_test"]):
+            w.writerow([f"test_{i}", f"{val:.8f}"])
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_004_scale_cal",
+        "--oof", str(exp4_dir / "oof_pred.npy"), "--test", str(exp4_dir / "test_pred.npy"),
+        "--parity-pred", str(exp4_dir / "parity_val_pred.npy"),
+        "--parity-idx", str(exp4_dir / "parity_val_indices.npy"),
+        "--submission-csv", str(sub_csv),
+    ])
+    assert r.returncode == 0, r.stdout + r.stderr
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_004_scale_cal",
+        "--oof", str(exp4_dir / "oof_pred.npy"), "--has-tunable-params",
+        "--hypothesis", "Nested-CV linear scale calibration",
+    ])
+    assert r.returncode == 0, r.stderr
+    ev4 = json.loads(r.stdout)
+    # Huge gain (>2% rel) MUST trigger SUSPICIOUS_AUDIT_REQUIRED!
+    assert ev4["verdict"] == "SUSPICIOUS_AUDIT_REQUIRED", f"Expected SUSPICIOUS_AUDIT_REQUIRED, got {ev4['verdict']}"
+
+    # Run dry-run skeptical audit and promote!
+    susp_audit = exp4_dir / "suspicious_audit.json"
+    r = run([
+        "bash", str(SCRIPTS_DIR / "audit_codex.sh"),
+        "--mode", "suspicious_jump", "--comp-dir", str(comp_dir),
+        "--exp-id", "exp_004_scale_cal", "--out", str(susp_audit), "--dry-run",
+    ])
+    assert r.returncode == 0, r.stderr
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_004_scale_cal",
+        "--promote-audited", "--audit-json", str(susp_audit),
+    ])
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["verdict"] == "VERIFIED_BEST"
+
+    # Case E: Leave-One-Out Ablation catches redundant step, then passes cleanly after pruning
+    def chain_eval(steps):
+        p = anchor_oof[search_idx].copy()
+        if "scale_cal" in steps:
+            p = good_res["nested_oof"][search_idx]
+        if "redundant_noop" in steps:
+            p = p + 0.0
+        return rmse_fn(y_true[search_idx], p)
+
+    loo_dirty = param_sweep.leave_one_out_ablation(["scale_cal", "redundant_noop"], chain_eval, higher_is_better=False)
+    assert loo_dirty["ablation_clean"] is False and "redundant_noop" in loo_dirty["redundant_steps"]
+
+    loo_clean = param_sweep.leave_one_out_ablation(["scale_cal"], chain_eval, higher_is_better=False)
+    assert loo_clean["ablation_clean"] is True
+    (exp4_dir / "loo_ablation.json").write_text(json.dumps(loo_clean, indent=2), encoding="utf-8")
+
+    # Graduation Gate MUST refuse early Lockbox open BEFORE final_audit.json exists!
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "check_graduation.py"),
+        "--comp-dir", str(comp_dir), "--open-lockbox",
+    ])
+    assert r.returncode != 0
+    g_early = json.loads(r.stdout)
+    assert "final_redteam_audit_passed" in g_early["missing_checks"]
+    assert "REFUSED_EARLY_LOCKBOX_OPEN" in g_early["checks"]["lockbox_and_cv_lb_aligned"]["details"].get("error", "")
+
+    # Supply final red-team audit -> open Lockbox ONCE -> GRADUATION_PASS!
+    final_audit = exp4_dir / "final_audit.json"
+    r = run([
+        "bash", str(SCRIPTS_DIR / "audit_codex.sh"),
+        "--mode", "final_graduation", "--comp-dir", str(comp_dir),
+        "--exp-id", "exp_004_scale_cal", "--out", str(final_audit), "--dry-run",
+    ])
+    assert r.returncode == 0, r.stderr
+
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "check_graduation.py"),
+        "--comp-dir", str(comp_dir), "--final-audit-json", str(final_audit), "--open-lockbox",
+    ])
+    assert r.returncode == 0, r.stdout + r.stderr
+    g_pass = json.loads(r.stdout)
+    assert g_pass["graduation_status"] == "GRADUATION_PASS"
+    assert g_pass["checks"]["lockbox_and_cv_lb_aligned"]["details"]["opened_now"]["passed"] is True
+
+    # Stop Hook MUST still require render_report.py before letting AGY stop!
+    stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
+    r = run(stop, stdin_text=json.dumps({
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r.stdout).get("decision") == "continue", "Stop hook should require render_report.py first!"
+
+    # Render machine truth report -> unlocks Stop Hook!
+    r = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r.returncode == 0, r.stderr
+    assert "GRADUATION_PASS" in r.stdout
+    assert "exp_003_spike_overfit" in r.stdout  # Rejected runs CANNOT be hidden!
+    assert "submit_kaggle.sh" in r.stdout
+
+    r = run(stop, stdin_text=json.dumps({
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r.stdout) == {}, f"Stop hook should now allow stop cleanly, got {r.stdout}"
+
+    # Gated submit_kaggle.sh dry-run MUST succeed on GRADUATION_PASS
+    r = run([
+        "bash", str(SCRIPTS_DIR / "submit_kaggle.sh"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_004_scale_cal",
+        "--message", "Verified scale calibration", "--dry-run",
+    ])
+    assert r.returncode == 0, r.stderr
+    assert "DRY_RUN" in r.stdout
+    print("  -> PASS")
+
+
+def test_cv_lb_breaker(comp_dir: pathlib.Path) -> None:
+    print("[TEST 5] CV-LB Divergence -> CV_BROKEN Circuit Breaker...")
+    r1 = run([
+        sys.executable, str(SCRIPTS_DIR / "cv_lb_check.py"),
+        "--comp-dir", str(comp_dir), "--record-lb",
+        "--exp-id", "exp_000_anchor", "--lb", "1.60",
+    ])
+    assert r1.returncode == 0, r1.stderr
+
+    # Local CV improved a lot (exp_004_scale_cal has much lower RMSE), but pretend Public LB got WORSE (1.90)!
+    r2 = run([
+        sys.executable, str(SCRIPTS_DIR / "cv_lb_check.py"),
+        "--comp-dir", str(comp_dir), "--record-lb",
+        "--exp-id", "exp_004_scale_cal", "--lb", "1.90",
+    ])
+    assert r2.returncode == 1, "Expected CV_BROKEN exit code 1!"
+    out = json.loads(r2.stdout)
+    assert out["cv_broken"] is True and out["status"] == "CV_BROKEN"
+
+    # Clear CV_BROKEN with diagnosis
+    r3 = run([
+        sys.executable, str(SCRIPTS_DIR / "cv_lb_check.py"),
+        "--comp-dir", str(comp_dir), "--clear-cv-broken", "--reason", "Synthetic test reset",
+    ])
+    assert r3.returncode == 0, r3.stderr
+    print("  -> PASS")
+
+
+def test_trick_promotion(comp_dir: pathlib.Path, tmp_root: pathlib.Path) -> None:
+    print("[TEST 6] Tricks Vault Promotion Gate (rejects invalid contract, promotes clean trick to temp vault)...")
+    temp_vault = tmp_root / "temp_vault"
+    temp_vault.mkdir(parents=True, exist_ok=True)
+    (temp_vault / "vault_index.jsonl").write_text("", encoding="utf-8")
+
+    bad_mod = tmp_root / "bad_trick.py"
+    bad_mod.write_text("MAGIC = 1.15\ndef transform(x): return x * MAGIC\n", encoding="utf-8")
+    card = tmp_root / "card.md"
+    card.write_text("# Linear Scale Calibration\n", encoding="utf-8")
+    final_audit = comp_dir / "experiments" / "exp_004_scale_cal" / "final_audit.json"
+
+    # Reject module violating SEARCH_SPACE / fit contract
+    r_bad = run([
+        sys.executable, str(SCRIPTS_DIR / "promote_trick.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_004_scale_cal",
+        "--trick-id", "bad_magic", "--category", "postprocess",
+        "--module-src", str(bad_mod), "--card-src", str(card),
+        "--audit-json", str(final_audit), "--vault-root", str(temp_vault),
+    ])
+    assert r_bad.returncode != 0, "Should reject magic-number module without SEARCH_SPACE/fit!"
+
+    # Accept clean contract module
+    good_mod = tmp_root / "linear_scale_cal.py"
+    good_mod.write_text(
+        'TRICK_META = {"trick_id": "linear_scale_cal", "category": "postprocess"}\n'
+        'SEARCH_SPACE = {"scale": {"low": 0.8, "high": 1.4, "steps": 21}}\n'
+        'def fit(preds_train, y_train, metric_fn, higher_is_better, search_space=None):\n'
+        '    return {"scale": 1.0}\n'
+        'def transform(preds, params):\n'
+        '    return [p * params["scale"] for p in preds]\n',
+        encoding="utf-8",
+    )
+    r_ok = run([
+        sys.executable, str(SCRIPTS_DIR / "promote_trick.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_004_scale_cal",
+        "--trick-id", "linear_scale_cal", "--category", "postprocess",
+        "--module-src", str(good_mod), "--card-src", str(card),
+        "--audit-json", str(final_audit), "--vault-root", str(temp_vault),
+    ])
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    assert (temp_vault / "lib" / "linear_scale_cal.py").exists()
+    assert (temp_vault / "cards" / "linear_scale_cal.md").exists()
+    # Verify real repo tricks_vault/ stayed cleanly empty!
+    real_idx = (REPO_ROOT / "tricks_vault" / "vault_index.jsonl").read_text(encoding="utf-8").strip()
+    assert real_idx == "", "Real repo tricks_vault/ must remain untouched & empty!"
+    print("  -> PASS")
+
+
+def test_guards_installer_and_preflight(tmp_root: pathlib.Path) -> None:
+    print("[TEST 7] install_guards.sh non-destructive merge/uninstall & preflight_autodl.sh...")
+    hooks_file = tmp_root / "hooks.json"
+    hooks_file.write_text(json.dumps({"existing-user-hook": {"enabled": True, "Stop": []}}), encoding="utf-8")
+
+    r = run(["bash", str(SCRIPTS_DIR / "install_guards.sh"), "--hooks-file", str(hooks_file)])
+    assert r.returncode == 0, r.stderr
+    merged = json.loads(hooks_file.read_text(encoding="utf-8"))
+    assert "existing-user-hook" in merged and "agy2cdx-kaggle-guard" in merged
+
+    r_st = run(["bash", str(SCRIPTS_DIR / "install_guards.sh"), "--hooks-file", str(hooks_file), "--status"])
+    assert json.loads(r_st.stdout)["installed"] is True
+
+    r_un = run(["bash", str(SCRIPTS_DIR / "install_guards.sh"), "--hooks-file", str(hooks_file), "--uninstall"])
+    assert r_un.returncode == 0, r_un.stderr
+    after = json.loads(hooks_file.read_text(encoding="utf-8"))
+    assert "existing-user-hook" in after and "agy2cdx-kaggle-guard" not in after
+
+    r_pf = run(["bash", str(SCRIPTS_DIR / "preflight_autodl.sh")])
+    assert r_pf.returncode == 0, r_pf.stderr
+    pf = json.loads(r_pf.stdout)
+    assert set(pf["external_skills"].keys()) == {
+        "public_intel", "experience_climb", "download_accel", "kaggle_ops", "hybrid_compute"
+    }
+    print("  -> PASS")
+
+
+def test_lockbox_overfit_and_honest_stop(tmp_root: pathlib.Path) -> None:
+    print("[TEST 8] Lockbox Overfit Rejection & Honest NO_VERIFIED_IMPROVEMENT Stop...")
+    comp_dir = tmp_root / "overfit_comp"
+    r = run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "overfit-demo", "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv", "--metric", "rmse", "--higher-is-better", "false",
+    ])
+    assert r.returncode == 0, r.stderr
+
+    rng = np.random.default_rng(777)
+    n_train, n_test, n_folds = 6000, 1000, 5
+    y_true = rng.normal(10.0, 2.0, size=n_train)
+    folds = np.arange(n_train) % n_folds
+
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n_train):
+            w.writerow([i, f"{y_true[i]:.8f}", int(folds[i])])
+
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    lb_data = json.loads((comp_dir / "locked" / "lockbox_idx.json").read_text(encoding="utf-8"))
+    s_idx = np.asarray(lb_data["search_indices"], dtype=np.int64)
+    l_idx = np.asarray(lb_data["lockbox_indices"], dtype=np.int64)
+
+    anchor_oof = y_true + rng.normal(0.0, 1.0, size=n_train)
+    anchor_test = rng.normal(10.0, 2.2, size=n_test)
+
+    e0 = comp_dir / "experiments" / "exp_000_anchor"
+    e0.mkdir(parents=True, exist_ok=True)
+    np.save(e0 / "oof_pred.npy", anchor_oof)
+    np.save(e0 / "test_pred.npy", anchor_test)
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--test", str(e0 / "test_pred.npy"), "--skip-parity-for-anchor",
+    ]).returncode == 0
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--is-anchor",
+    ]).returncode == 0
+
+    # Construct a search-overfit candidate: improves slightly on search_indices, but WORSENS on hidden 10% lockbox!
+    overfit_oof = anchor_oof.copy()
+    overfit_oof[s_idx] = 0.99 * anchor_oof[s_idx] + 0.01 * y_true[s_idx]  # small real-looking search gain (<2% rel)
+    overfit_oof[l_idx] = anchor_oof[l_idx] + 1.5  # blows up on unseen lockbox!
+
+    e1 = comp_dir / "experiments" / "exp_001_overfit"
+    e1.mkdir(parents=True, exist_ok=True)
+    np.save(e1 / "oof_pred.npy", overfit_oof)
+    np.save(e1 / "test_pred.npy", anchor_test)
+    p_idx = s_idx[folds[s_idx] == 0]
+    np.save(e1 / "parity_val_indices.npy", p_idx)
+    np.save(e1 / "parity_val_pred.npy", overfit_oof[p_idx])
+
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_overfit",
+        "--oof", str(e1 / "oof_pred.npy"), "--test", str(e1 / "test_pred.npy"),
+        "--parity-pred", str(e1 / "parity_val_pred.npy"), "--parity-idx", str(e1 / "parity_val_indices.npy"),
+    ]).returncode == 0
+
+    r_ev = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_overfit",
+        "--oof", str(e1 / "oof_pred.npy"), "--hypothesis", "Search-overfit candidate",
+    ])
+    assert r_ev.returncode == 0, r_ev.stderr
+    assert json.loads(r_ev.stdout)["verdict"] == "VERIFIED_BEST"
+
+    # Pretend final audit passed, then open Lockbox -> MUST catch overfit & trigger honest breaker!
+    fa = e1 / "final_audit.json"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "audit_codex.sh"), "--mode", "final_graduation",
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_overfit", "--out", str(fa), "--dry-run",
+    ]).returncode == 0
+
+    r_grad = run([
+        sys.executable, str(SCRIPTS_DIR / "check_graduation.py"),
+        "--comp-dir", str(comp_dir), "--single-step", "--final-audit-json", str(fa),
+        "--open-lockbox", "--evaluate-breaker",
+    ])
+    assert r_grad.returncode != 0
+    g_out = json.loads(r_grad.stdout)
+    assert g_out["graduation_status"] == "LOCKBOX_OVERFIT_REJECTED"
+    assert g_out["circuit_breaker_status"] == "NO_VERIFIED_IMPROVEMENT_LOCKBOX_REJECTED"
+
+    # submit_kaggle.sh MUST refuse to submit ungraduated candidate!
+    r_sub = run([
+        "bash", str(SCRIPTS_DIR / "submit_kaggle.sh"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_overfit",
+        "--message", "should fail", "--dry-run",
+    ])
+    assert r_sub.returncode != 0, "submit_kaggle.sh must reject ungraduated candidate!"
+
+    # Render honest stop report -> unlocks Stop Hook cleanly
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0
+    assert "HONEST STOP" in r_rep.stdout and "NO_VERIFIED_IMPROVEMENT_LOCKBOX_REJECTED" in r_rep.stdout
+
+    stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
+    r_st = run(stop, stdin_text=json.dumps({
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_st.stdout) == {}, f"Honest stop with rendered report should unlock Stop Hook: {r_st.stdout}"
+    print("  -> PASS")
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
+        tmp_root = pathlib.Path(td)
+        comp_dir = tmp_root / "demo_comp"
+        (tmp_root / "non_kaggle").mkdir()
+
+        r = run([
+            "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+            "--slug", "demo-kaggle-comp",
+            "--comp-dir", str(comp_dir),
+            "--mode", "classic_csv",
+            "--metric", "rmse",
+            "--higher-is-better", "false",
+        ])
+        assert r.returncode == 0, r.stderr
+
+        test_full_pipeline_and_gates(comp_dir, tmp_root)
+        test_cv_lb_breaker(comp_dir)
+        test_trick_promotion(comp_dir, tmp_root)
+        test_guards_installer_and_preflight(tmp_root)
+        test_lockbox_overfit_and_honest_stop(tmp_root)
+
+    print("\nALL 8 E2E VERIFICATION SUITES PASSED!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Unique Legal Scorer & Ledger Writer (Truth Engine) for agy2cdx.
+
+Responsibilities:
+- Verifies locked/.sealed SHA-256 integrity & verify_report.json PASS before scoring.
+- Scores STRICTLY on search_indices (never peeks at the 10% Lockbox).
+- Computes Nested OOF overall CV, per-fold scores, fold win rate, and Paired Bootstrap
+  95% CI with Bonferroni `--looks` multiple-testing adjustment.
+- Enforces plateau stability for parametric experiments (sweep_summary.json).
+- Triggers SUSPICIOUS_AUDIT_REQUIRED on suspicious jumps or AUDIT_REQUIRED on pipeline edits.
+- Updates registry/experiments.jsonl and state/loop_state.json atomically.
+
+Usage:
+  1) Register anchor baseline:
+     python3 scripts/evaluate.py --comp-dir DIR --exp-id exp_000_anchor --oof PATH --is-anchor --hypothesis "Verified Tier A anchor"
+  2) Evaluate candidate experiment:
+     python3 scripts/evaluate.py --comp-dir DIR --exp-id exp_001_temp --oof PATH --hypothesis "..." [--has-tunable-params] [--touched-pipeline]
+  3) Promote an audited experiment after Codex AUDIT_PASS:
+     python3 scripts/evaluate.py --comp-dir DIR --exp-id exp_001_temp --promote-audited --audit-json PATH
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import pathlib
+import sys
+from typing import Any, Dict, List
+
+import numpy as np
+
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+import common_io as cio  # noqa: E402
+
+
+def promote_audited(comp_dir: pathlib.Path, exp_id: str, audit_json_path: pathlib.Path) -> int:
+    state_path = comp_dir / "state" / "loop_state.json"
+    ledger_path = comp_dir / "registry" / "experiments.jsonl"
+    eval_path = comp_dir / "experiments" / exp_id / "eval_report.json"
+
+    if not eval_path.exists():
+        print(f"ERROR: Missing eval_report.json for {exp_id}", file=sys.stderr)
+        return 1
+    if not audit_json_path.exists():
+        print(f"ERROR: Missing audit JSON: {audit_json_path}", file=sys.stderr)
+        return 1
+
+    eval_rep = cio.load_json(eval_path)
+    audit = cio.load_json(audit_json_path)
+    state = cio.load_json(state_path)
+
+    if audit.get("exp_id") != exp_id:
+        print(f"ERROR: Audit exp_id ({audit.get('exp_id')}) != {exp_id}", file=sys.stderr)
+        return 1
+    if audit.get("verdict") != "AUDIT_PASS" or int(audit.get("high_severity_count", 1)) != 0:
+        eval_rep["verdict"] = "REJECT_AUDIT_FAIL"
+        eval_rep["audit_verdict"] = audit.get("verdict")
+        cio.save_json(eval_path, eval_rep)
+        state["consecutive_no_gain"] = int(state.get("consecutive_no_gain", 0)) + 1
+        state["report_rendered_for_latest_state"] = False
+        cio.save_json(state_path, state)
+        cio.append_jsonl(ledger_path, {
+            "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "event": "AUDIT_REJECT",
+            "exp_id": exp_id,
+            "verdict": "REJECT_AUDIT_FAIL",
+            "audit_json": str(audit_json_path),
+            "high_severity_count": audit.get("high_severity_count"),
+        })
+        print(json.dumps({"exp_id": exp_id, "promoted": False, "verdict": "REJECT_AUDIT_FAIL"}, indent=2))
+        return 1
+
+    if eval_rep.get("verdict") not in ("SUSPICIOUS_AUDIT_REQUIRED", "AUDIT_REQUIRED"):
+        print(f"ERROR: Cannot promote exp_id={exp_id} with verdict={eval_rep.get('verdict')}", file=sys.stderr)
+        return 1
+
+    eval_rep["verdict"] = "VERIFIED_BEST"
+    eval_rep["audit_verdict"] = "AUDIT_PASS"
+    eval_rep["audit_json"] = str(audit_json_path.resolve())
+    cio.save_json(eval_path, eval_rep)
+
+    state["best_exp_id"] = exp_id
+    state["best_cv"] = eval_rep["overall_cv"]
+    state["best_oof_path"] = eval_rep["oof_path"]
+    state["consecutive_no_gain"] = 0
+    state["report_rendered_for_latest_state"] = False
+    cio.save_json(state_path, state)
+
+    cio.append_jsonl(ledger_path, {
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "event": "AUDIT_PROMOTE",
+        "exp_id": exp_id,
+        "overall_cv": eval_rep["overall_cv"],
+        "delta_vs_best": eval_rep.get("delta_vs_best"),
+        "delta_vs_anchor": eval_rep.get("delta_vs_anchor"),
+        "verdict": "VERIFIED_BEST",
+        "audit_json": str(audit_json_path.resolve()),
+    })
+    print(json.dumps({"exp_id": exp_id, "promoted": True, "verdict": "VERIFIED_BEST", "best_cv": eval_rep["overall_cv"]}, indent=2))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Deterministic Nested OOF evaluator and ledger writer")
+    parser.add_argument("--comp-dir", required=True)
+    parser.add_argument("--exp-id", required=True)
+    parser.add_argument("--oof", default="")
+    parser.add_argument("--hypothesis", default="")
+    parser.add_argument("--is-anchor", action="store_true")
+    parser.add_argument("--has-tunable-params", action="store_true")
+    parser.add_argument("--touched-pipeline", action="store_true")
+    parser.add_argument("--promote-audited", action="store_true")
+    parser.add_argument("--audit-json", default="")
+    args = parser.parse_args()
+
+    comp_dir = pathlib.Path(args.comp_dir).resolve()
+    if args.promote_audited:
+        if not args.audit_json:
+            print("ERROR: --promote-audited requires --audit-json", file=sys.stderr)
+            return 1
+        return promote_audited(comp_dir, args.exp_id, pathlib.Path(args.audit_json).resolve())
+
+    if not args.oof:
+        print("ERROR: --oof is required unless --promote-audited is specified.", file=sys.stderr)
+        return 1
+
+    # 1. Verify locked seal integrity
+    seal_ok, seal_mismatches = cio.verify_locked_seal(comp_dir)
+    if not seal_ok:
+        print(f"ERROR: locked/ integrity check FAILED: {seal_mismatches}", file=sys.stderr)
+        return 1
+
+    exp_dir = comp_dir / "experiments" / args.exp_id
+    verify_path = exp_dir / "verify_report.json"
+    if not verify_path.exists():
+        print(f"ERROR: Missing {verify_path}. Run scripts/verify_exp.py BEFORE evaluate.py.", file=sys.stderr)
+        return 1
+    verify_rep = cio.load_json(verify_path)
+    if verify_rep.get("status") != "PASS":
+        print(f"ERROR: verify_exp.py status is {verify_rep.get('status')} (errors={verify_rep.get('errors')}). Refusing to score.", file=sys.stderr)
+        return 1
+
+    cfg = cio.load_json(comp_dir / "competition_config.json")
+    val_cfg = cfg.get("validation", {})
+    plat_cfg = cfg.get("plateau", {})
+    sanity_cfg = cfg.get("sanity", {})
+    state_path = comp_dir / "state" / "loop_state.json"
+    ledger_path = comp_dir / "registry" / "experiments.jsonl"
+    state = cio.load_json(state_path)
+    ledger = cio.read_jsonl(ledger_path)
+
+    metric_mod = cio.load_locked_metric(comp_dir)
+    higher_is_better = bool(getattr(metric_mod, "HIGHER_IS_BETTER", cfg.get("higher_is_better", False)))
+    eval_mode = str(getattr(metric_mod, "EVAL_MODE", cfg.get("eval_mode", "overall_oof")))
+
+    y_true, folds, _ = cio.load_folds(comp_dir, cfg)
+    lockbox = cio.load_lockbox(comp_dir, len(y_true))
+    search_idx = np.asarray(lockbox["search_indices"], dtype=np.int64)
+
+    oof_path = pathlib.Path(args.oof).resolve()
+    cand_oof = cio.load_array(oof_path)
+    if len(cand_oof) != len(y_true):
+        print(f"ERROR: OOF length {len(cand_oof)} != y_true length {len(y_true)}", file=sys.stderr)
+        return 1
+
+    y_s = y_true[search_idx]
+    f_s = folds[search_idx]
+    p_s = cand_oof[search_idx]
+
+    overall_cv, fold_scores = cio.eval_with_mode(metric_mod, y_s, p_s, f_s, eval_mode=eval_mode)
+    fold_std = float(np.std(list(fold_scores.values())))
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+    # Anchor baseline registration
+    if args.is_anchor:
+        report: Dict[str, Any] = {
+            "timestamp_utc": now_iso,
+            "exp_id": args.exp_id,
+            "hypothesis": args.hypothesis or "Verified Tier-A public backbone anchor",
+            "is_anchor": True,
+            "eval_mode": eval_mode,
+            "higher_is_better": higher_is_better,
+            "n_search_samples": int(len(search_idx)),
+            "lockbox_hidden_samples": int(len(lockbox.get("lockbox_indices", []))),
+            "overall_cv": overall_cv,
+            "fold_scores": fold_scores,
+            "fold_std": fold_std,
+            "oof_path": str(oof_path),
+            "oof_sha256": cio.sha256_file(oof_path),
+            "verdict": "ANCHOR_BASELINE",
+        }
+        cio.save_json(exp_dir / "eval_report.json", report)
+        cio.append_jsonl(ledger_path, report)
+
+        state["anchor_exp_id"] = args.exp_id
+        state["anchor_cv"] = overall_cv
+        state["anchor_oof_path"] = str(oof_path)
+        state["best_exp_id"] = args.exp_id
+        state["best_cv"] = overall_cv
+        state["best_oof_path"] = str(oof_path)
+        state["phase"] = "PHASE_2_AUTONOMOUS_LOOP"
+        state["report_rendered_for_latest_state"] = False
+        cio.save_json(state_path, state)
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    # Non-anchor experiment requires an existing anchor
+    if not state.get("anchor_exp_id") or not state.get("best_oof_path"):
+        print("ERROR: No anchor baseline registered yet. Run evaluate.py with --is-anchor first.", file=sys.stderr)
+        return 1
+
+    best_oof = cio.load_array(pathlib.Path(state["best_oof_path"]))
+    anchor_oof = cio.load_array(pathlib.Path(state["anchor_oof_path"]))
+    best_cv, best_fold_scores = cio.eval_with_mode(metric_mod, y_s, best_oof[search_idx], f_s, eval_mode=eval_mode)
+    anchor_cv, _ = cio.eval_with_mode(metric_mod, y_s, anchor_oof[search_idx], f_s, eval_mode=eval_mode)
+
+    delta_vs_best = cio.signed_delta(overall_cv, best_cv, higher_is_better)
+    delta_vs_anchor = cio.signed_delta(overall_cv, anchor_cv, higher_is_better)
+
+    # Fold majority agreement
+    fold_deltas = {}
+    fold_wins = 0
+    for fk, sc in fold_scores.items():
+        fd = cio.signed_delta(sc, best_fold_scores[fk], higher_is_better)
+        fold_deltas[fk] = fd
+        if fd > 0.0:
+            fold_wins += 1
+    n_folds = len(fold_scores)
+    fold_win_ratio = fold_wins / float(max(1, n_folds))
+
+    # Multiple-testing Bonferroni looks count
+    prev_trials = sum(1 for r in ledger if not r.get("is_anchor") and r.get("event") is None)
+    n_looks = (prev_trials + 1) if bool(val_cfg.get("apply_bonferroni_looks", True)) else 1
+
+    bootstrap = cio.paired_bootstrap_ci(
+        y_true=y_s,
+        pred_cand=p_s,
+        pred_base=best_oof[search_idx],
+        metric_fn=metric_mod.compute_metric,
+        higher_is_better=higher_is_better,
+        n_resamples=int(val_cfg.get("bootstrap_resamples", 1000)),
+        alpha=float(val_cfg.get("bootstrap_alpha", 0.05)),
+        n_looks=n_looks,
+        seed=42 + prev_trials,
+    )
+
+    # Plateau check if tunable params exist
+    plateau_info: Dict[str, Any] = {"required": bool(args.has_tunable_params), "passed": True}
+    if args.has_tunable_params:
+        sweep_path = exp_dir / "sweep_summary.json"
+        if not sweep_path.exists():
+            plateau_info = {"required": True, "passed": False, "error": "MISSING_SWEEP_SUMMARY"}
+        else:
+            sw = cio.load_json(sweep_path)
+            plateau_info = {
+                "required": True,
+                "passed": bool(sw.get("plateau_passed", False)),
+                "neighbor_pass_ratio": sw.get("neighbor_pass_ratio"),
+                "max_fold_param_cv": sw.get("max_fold_param_cv"),
+            }
+
+    # Suspicious Jump Circuit Breaker
+    rel_thr = float(sanity_cfg.get("suspicious_jump_rel_threshold", 0.02))
+    hist_mult = float(sanity_cfg.get("suspicious_jump_history_mult", 3.0))
+    rel_gain = abs(delta_vs_best) / max(abs(best_cv), 1e-9) if delta_vs_best > 0 else 0.0
+    hist_pos_gains = [
+        float(r["delta_vs_best"])
+        for r in ledger
+        if r.get("verdict") in ("VERIFIED_BEST", "VERIFIED_KEEP") and (r.get("delta_vs_best") or 0) > 0
+    ]
+    suspicious_reasons: List[str] = []
+    if delta_vs_best > 0 and rel_gain >= rel_thr:
+        suspicious_reasons.append(f"relative_gain={rel_gain:.4f} >= {rel_thr}")
+    if delta_vs_best > 0 and len(hist_pos_gains) >= 2:
+        med_hist = float(np.median(hist_pos_gains))
+        if med_hist > 0 and delta_vs_best > hist_mult * med_hist:
+            suspicious_reasons.append(f"delta={delta_vs_best:.6f} > {hist_mult}x median_gain ({med_hist:.6f})")
+    suspicious_jump = len(suspicious_reasons) > 0
+
+    min_abs_gain = float(plat_cfg.get("min_abs_gain", 1e-6))
+    min_fold_ratio = float(val_cfg.get("min_fold_improve_ratio", 0.60))
+
+    reject_reasons: List[str] = []
+    if delta_vs_best <= min_abs_gain:
+        reject_reasons.append(f"delta_vs_best ({delta_vs_best:.6g}) <= min_abs_gain ({min_abs_gain})")
+    if fold_win_ratio < min_fold_ratio:
+        reject_reasons.append(f"fold_win_ratio ({fold_wins}/{n_folds}={fold_win_ratio:.2f}) < {min_fold_ratio}")
+    if not bootstrap["significant_gain"]:
+        reject_reasons.append(f"bootstrap_ci_low ({bootstrap['ci_low']:.6g}) <= 0 (n_looks={n_looks})")
+    if not plateau_info["passed"]:
+        reject_reasons.append(f"plateau_failed ({plateau_info})")
+
+    if reject_reasons:
+        verdict = "REJECT"
+    elif suspicious_jump:
+        verdict = "SUSPICIOUS_AUDIT_REQUIRED"
+    elif args.touched_pipeline:
+        verdict = "AUDIT_REQUIRED"
+    else:
+        verdict = "VERIFIED_BEST"
+
+    report = {
+        "timestamp_utc": now_iso,
+        "exp_id": args.exp_id,
+        "hypothesis": args.hypothesis,
+        "is_anchor": False,
+        "has_tunable_params": bool(args.has_tunable_params),
+        "touched_pipeline": bool(args.touched_pipeline),
+        "eval_mode": eval_mode,
+        "higher_is_better": higher_is_better,
+        "n_search_samples": int(len(search_idx)),
+        "overall_cv": overall_cv,
+        "fold_scores": fold_scores,
+        "fold_std": fold_std,
+        "fold_deltas_vs_best": fold_deltas,
+        "fold_wins": fold_wins,
+        "n_folds": n_folds,
+        "fold_win_ratio": round(fold_win_ratio, 4),
+        "best_before_exp_id": state["best_exp_id"],
+        "best_before_cv": best_cv,
+        "delta_vs_best": delta_vs_best,
+        "delta_vs_anchor": delta_vs_anchor,
+        "bootstrap": bootstrap,
+        "plateau": plateau_info,
+        "suspicious_jump": suspicious_jump,
+        "suspicious_reasons": suspicious_reasons,
+        "reject_reasons": reject_reasons,
+        "oof_path": str(oof_path),
+        "oof_sha256": cio.sha256_file(oof_path),
+        "verdict": verdict,
+    }
+
+    cio.save_json(exp_dir / "eval_report.json", report)
+    cio.append_jsonl(ledger_path, report)
+
+    state["experiments_run"] = int(state.get("experiments_run", 0)) + 1
+    if verdict == "VERIFIED_BEST":
+        state["best_exp_id"] = args.exp_id
+        state["best_cv"] = overall_cv
+        state["best_oof_path"] = str(oof_path)
+        state["consecutive_no_gain"] = 0
+    elif verdict == "REJECT":
+        state["consecutive_no_gain"] = int(state.get("consecutive_no_gain", 0)) + 1
+    state["report_rendered_for_latest_state"] = False
+    cio.save_json(state_path, state)
+
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

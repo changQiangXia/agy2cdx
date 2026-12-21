@@ -1,0 +1,62 @@
+# Task Specification (AGY -> Codex Single-Variable Contract)
+
+- **exp_id**: `exp_001_example`
+- **competition_slug**: `<slug>`
+- **competition_dir**: `<abs_path_to_comp_dir>`
+- **phase**: `Phase 2 - Post-Processing / Ensembling`
+- **mode**: `postprocess | ensemble | oof_reconstruct | lightweight_repro | code_notebook_pack`
+- **source_reference**: `<climb case_id / tricks_vault id / audited Tier B kernel ref / error analysis finding>`
+
+## 1. Single Falsifiable Hypothesis
+- **What changes (EXACTLY ONE variable)**:
+- **Why it should improve the official metric** (mechanism, not guesswork):
+- **Expected Nested OOF CV direction & minimum meaningful gain**:
+- **Failure / Reject criterion**:
+
+## 2. Scope & File Boundaries (STRICT)
+- **Allowed to create/edit**:
+  - `experiments/<exp_id>/...`
+- **STRICTLY READ-ONLY (DO NOT MODIFY)**:
+  - `locked/*` (`metric.py`, `folds.parquet`, `lockbox_idx.npy`, `schema.json`)
+  - `registry/*` (updated ONLY by deterministic `agy2cdx` scripts)
+  - `backbones/*` (immutable cached OOF/test predictions)
+- **Zero Magic-Number Rule**:
+  - Do NOT hardcode thresholds, blend weights, clipping bounds, temperature scalars, or constants copied from public notebooks.
+  - Define an explicit search space and fit ALL parameters strictly inside `K-1` folds (Nested OOF CV) via `param_sweep.py` or an equivalent nested-CV driver.
+
+## 3. Required Outputs in `experiments/<exp_id>/`
+1. `oof_pred.npy` — aligned 1:1 with `locked/folds.parquet` (exact row count & order)
+2. `test_pred.npy` — aligned 1:1 with `sample_submission.csv`
+3. `parity_val_pred.npy` & `parity_val_indices.npy` — validation fold subset passed through the EXACT test inference/post-processing function (for `< 1e-5` parity verification)
+4. `sweep_summary.json` — parameter search space, fold-wise optimal params, neighbor perturbation results (when experiment has tunable parameters)
+5. `run_summary.json` — machine-readable summary matching the required contract below:
+```json
+{
+  "exp_id": "exp_001_example",
+  "status": "completed | failed | blocked",
+  "touched_pipeline_or_features": false,
+  "has_tunable_params": true,
+  "n_tunable_params": 1,
+  "oof_path": "experiments/exp_001_example/oof_pred.npy",
+  "test_path": "experiments/exp_001_example/test_pred.npy",
+  "parity_val_pred_path": "experiments/exp_001_example/parity_val_pred.npy",
+  "parity_val_indices_path": "experiments/exp_001_example/parity_val_indices.npy",
+  "sweep_summary_path": "experiments/exp_001_example/sweep_summary.json",
+  "notes": "Concise factual summary of implementation and smoke test."
+}
+```
+
+## 4. Verification & Smoke Test Command
+- Smoke test (must pass before full run):
+  ```bash
+  python3 experiments/<exp_id>/run.py --smoke-test
+  ```
+- Full Nested-CV run:
+  ```bash
+  python3 experiments/<exp_id>/run.py
+  ```
+
+## 5. Recent Context & Pitfalls (Do Not Repeat)
+- Latest verified best `exp_id` & Nested OOF CV:
+- Recent rejected experiments and why they failed:
+- Known leakage traps / metric subtleties in this competition:

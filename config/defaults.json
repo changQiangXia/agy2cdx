@@ -1,0 +1,42 @@
+{
+  "budget": {
+    "max_experiments": 20,
+    "max_hours": 4.0,
+    "max_consecutive_no_gain": 5,
+    "max_pivot_cycles": 1,
+    "max_repro_hours": 2.0,
+    "max_supplement_train_runs": 1,
+    "max_supplement_hours": 2.0,
+    "codex_exec_timeout_sec": 1800,
+    "codex_audit_timeout_sec": 900
+  },
+  "validation": {
+    "min_fold_improve_ratio": 0.60,
+    "bootstrap_resamples": 1000,
+    "bootstrap_alpha": 0.05,
+    "apply_bonferroni_looks": true,
+    "lockbox_min_samples": 5000,
+    "lockbox_fraction": 0.10,
+    "lockbox_max_opens": 1
+  },
+  "plateau": {
+    "perturb_fractions": [0.05, 0.10],
+    "min_neighbor_pass_ratio": 0.75,
+    "max_fold_param_cv": 0.35,
+    "min_abs_gain": 1e-6
+  },
+  "sanity": {
+    "inference_parity_atol": 1e-5,
+    "ks_shift_warn_threshold": 0.10,
+    "ks_shift_fail_threshold": 0.25,
+    "suspicious_jump_rel_threshold": 0.02,
+    "suspicious_jump_history_mult": 3.0
+  },
+  "compute_routing": {
+    "prefer_colab_for_oof_reconstruction": true,
+    "prefer_colab_default_gpu": "L4",
+    "autodl_data_root": "/root/autodl-tmp",
+    "min_free_disk_gb": 15,
+    "auto_teardown_colab_on_idle": true
+  }
+}

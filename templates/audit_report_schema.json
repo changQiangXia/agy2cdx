@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SkepticalRedTeamAuditReport",
+  "description": "Hostile falsification audit report produced by Codex without AGY narrative bias.",
+  "type": "object",
+  "required": [
+    "exp_id",
+    "audit_mode",
+    "verdict",
+    "high_severity_count",
+    "medium_severity_count",
+    "findings",
+    "falsification_tests_proposed_or_run",
+    "summary"
+  ],
+  "properties": {
+    "exp_id": { "type": "string" },
+    "audit_mode": {
+      "type": "string",
+      "enum": ["suspicious_jump", "pipeline_change", "final_graduation"]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["AUDIT_PASS", "AUDIT_FAIL", "AUDIT_NEEDS_TEST"]
+    },
+    "high_severity_count": { "type": "integer", "minimum": 0 },
+    "medium_severity_count": { "type": "integer", "minimum": 0 },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "category", "file_or_line", "evidence", "impact"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+          "category": {
+            "type": "string",
+            "enum": [
+              "DATA_LEAKAGE",
+              "OVERFITTING_NO_NESTED_CV",
+              "MAGIC_NUMBER",
+              "INFERENCE_PARITY_BUG",
+              "METRIC_MISMATCH",
+              "LOCKBOX_CONTAMINATION",
+              "SUBMISSION_FORMAT_BUG",
+              "OTHER"
+            ]
+          },
+          "file_or_line": { "type": "string" },
+          "evidence": { "type": "string" },
+          "impact": { "type": "string" }
+        }
+      }
+    },
+    "falsification_tests_proposed_or_run": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "summary": { "type": "string" }
+  }
+}

@@ -1,0 +1,98 @@
+# `agy2cdx` — AGY × Codex 自治打 Kaggle Skill 仓库
+
+一套专治 **「Gemini 异想天开/谎报军情、公开区标题党走马观花、拍脑袋调参、过拟合、数据泄漏、CV/LB 脱节、私自提交」** 的 Antigravity（AGY）总控 Skill。
+
+它将 **AGY（策略主控）+ Codex（DeepSeek Flash max 执行与毒舌红队审计）+ 确定性验真脚本（铁面会计）** 组成**三权分立**闭环，并无缝编排 AutoDL/Colab 上的 5 个已有 Kaggle Skill，尽量减少人工介入——自动严格自审直到产出**可提交的真提升方案**（或诚实报告无提升），最终**等你指令丝滑一键提交**。
+
+---
+
+## 核心架构：三权分立 + 5 外部 Skill 协同
+
+```text
+                        ┌───────────────────────────────┐
+                        │   AGY (策略主控 & 编排大脑)    │
+                        │ • 编排 5 个已装外部 Skill      │
+                        │ • 维护 idea_backlog 单变量假设 │
+                        │ • 禁止手算分数 (禁谎报军情)     │
+                        └───────┬───────────────┬───────┘
+                                │               │
+          Task Spec (单变量契约) │               │ 机器校验 & 战报直出
+                                ▼               ▼
+┌───────────────────────────────────┐   ┌───────────────────────────────────┐
+│  Codex (DeepSeek Flash max)       │   │  确定性脚本 (铁面会计 & 硬护栏)     │
+│ • dispatch_codex.sh: 隔离执行     │   │ • verify_exp.py: 推理一致<1e-5/KS │
+│ • audit_codex.sh: 独立毒舌证伪    │   │ • param_sweep.py: 4段Nested+平台期│
+│   - 公开 Notebook 去标题逐cell盲审│   │ • evaluate.py: Bootstrap+Bonf记账 │
+│   - SUSPICIOUS_JUMP/终审反向挑刺  │   │ • check_graduation.py: 6门+10%锁箱│
+│ • 物理剥离所有 Kaggle 提交凭证     │   │ • PreToolUse(force_ask)+Stop Hook │
+└───────────────────────────────────┘   └───────────────────────────────────┘
+```
+
+### 无缝编排的 5 个外部 Skill（零重复造轮子）
+
+| 角色 | 外部 Skill | 仓库 | 在流程中的作用 |
+| :--- | :--- | :--- | :--- |
+| 公开区情报 | `nvidia-kaggle-skill` | `NVIDIA/nvidia-kaggle` | 赛题信息、公开 kernels/discussions 抓取、配额检查与 Code 赛题提交 |
+| 历史经验库 | `kaggle-score-climb` | `changQiangXia/KExperienceSkill` | 264 场历史类比检索、GM 断言、LB 噪声估计、CSV 体检 |
+| 高速下载 | `kaggle-download-accelerator` | `changQiangXia/KAccelerator` | 比赛数据、公开 kernel 权重/OOF（`fetch_kernel_output_version.py`）高速拉取 |
+| Kaggle 运维 | `agentic-kaggle-skill` | `changQiangXia/KSkills` | Classic CSV vs Code（Notebook 离线重跑）规范与打包 |
+| 混合算力 | `hybrid-compute-autodl-colab` | `changQiangXia/AgyColabAutodl` | AutoDL 保持无卡模式省钱，单卡零训练 OOF 重构与推理分流到 Colab Ultra（`L4`/`T4`）并自动释放 |
+
+---
+
+## 核心硬护栏一览
+
+1. **没指令绝不交，有指令丝滑交**：
+   - **Codex 层**：`dispatch_codex.sh` 与 `audit_codex.sh` 物理清空 `KAGGLE_API_TOKEN`、`KAGGLE_KEY`、`KAGGLE_USERNAME`、`KAGGLE_CONFIG_DIR`，并在临时 `PATH` 拦截 `kaggle submit/push/create/version`。
+   - **AGY 层**：`hooks/pre_tool_guard.py` 对所有提交/推送/上传入口（`kaggle competitions submit`、`kaggle kernels push`、`submit_kernel.py`、`upload_dataset.py`、`submit_kaggle.sh`）强制返回 **`force_ask`**（无视 Always-Allow 缓存）。等你发指令提交时，AGY 调用 `submit_kaggle.sh`（自动识别 Classic CSV / Code 赛题），点一次确认即丝滑提交并登记 LB 锚点。
+2. **杜绝“谎报军情”与偷懒停机**：
+   - `hooks/pre_tool_guard.py` 禁止 AGY 直接篡改已封存的 `locked/*` 以及机器账本 `registry/*.jsonl`、`state/loop_state.json`（`deny`）。
+   - `hooks/stop_graduation_gate.py` 在活跃赛题会话中，未通过 6 条毕业门槛（或诚实预算熔断）并经由 `render_report.py` 输出机器原表前，驳回 AGY 提前停机。
+3. **少造轮子 + 防过拟合四段验证 + 10% OOF 终审锁箱**：
+   - 公开 notebook 去标题逐 cell 盲审分级（`TIER_A/B/C`），优先利用公开权重**零训练重构本地真实 OOF**；严禁对无 OOF 黑盒调参。
+   - 剥离所有公开魔法常数，所有参数走 **粗扫 → Nested CV 精搜 → ±5%/±10% 平台期与跨折方差检 → Leave-One-Out 消融** + Paired Bootstrap 95% CI（含 `--looks` Bonferroni 校正）+ 样本量 `≥ 5000` 自动切出 **10% 只读终审锁箱（Lockbox，毕业前仅开箱一次）**。
+4. **可迁移 `tricks_vault/`（纯净空库起步）**：
+   - 零预置水货模块；只有实战跑出真提升、通过平台期检验与 Codex 红队 `AUDIT_PASS` 的 trick，才能经由 `scripts/promote_trick.py` 沉淀入库（只存搜索空间，不存死参数），供未来新比赛反复复用。
+
+---
+
+## AutoDL 快速部署（3 条命令）
+
+```bash
+# 1. 在 AutoDL 拉取仓库并安装为 AGY 全局 Skill
+git clone https://github.com/changQiangXia/agy2cdx.git /root/autodl-tmp/agy2cdx
+cd /root/autodl-tmp/agy2cdx
+bash scripts/install_skill.sh
+
+# 2. 一键挂载 AGY 硬护栏（PreToolUse 防私交/防篡改 + Stop 防偷懒）
+bash scripts/install_guards.sh
+# 如需查看状态或卸载：
+# bash scripts/install_guards.sh --status
+# bash scripts/install_guards.sh --uninstall
+
+# 3. 探测环境与 5 个外部 Skill（Codex 默认自动继承 ~/.codex/config.toml 的 DeepSeek Flash max 配置）
+bash scripts/preflight_autodl.sh
+```
+
+> 可选：如需自定义 Codex 参数或开启 AutoDL 学术加速，复制 `config/codex.env.example` 为 `config/codex.env` 后修改即可。
+
+---
+
+## 日常使用姿势
+
+在 AGY 中直接下达比赛任务即可，例如：
+> “用 `agy2cdx` skill 启动 Kaggle 比赛 `<competition-slug>`，工作目录放到 `/root/autodl-tmp/competitions/<slug>`。严格执行去标题盲审公开区、零训练优先重构 OOF、Nested CV 后处理寻优与红队自审，达标后停下来贴机器战报等我指令，未经允许严禁提交。”
+
+等你收到机器直出的《终审提交审批单》并满意后：
+- 直接回复：**“可以，提交吧。”** → AGY 调 `submit_kaggle.sh`，弹窗 `force_ask` 点一下允许，丝滑完成提交与锚点登记。
+- Kaggle 出 LB 分后回复：**“刚才那次 LB 是 0.8421，录进去查一下 CV-LB 一致性。”** → AGY 调 `cv_lb_check.py` 自动校准（一旦发现 CV 涨 LB 跌立即触发 `CV_BROKEN` 冻结排查）。
+
+---
+
+## 本地自动化自检
+
+运行端到端验证测试套件（覆盖 Hook 拦截、凭证隔离、尖峰过拟合拦截、推理一致性抓 Bug、10% Lockbox 验真、毕业门槛、机器战报与 Trick 沉淀）：
+
+```bash
+python3 tests/test_e2e_pipeline.py
+```

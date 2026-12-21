@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# AGY -> Codex Execution Wrapper (Credential-Isolated & Bounded Output).
+# Inherits ~/.codex/config.toml (DeepSeek Flash + max reasoning) by default.
+# Physically strips ALL Kaggle submission credentials and shadows `kaggle submit/push/create`.
+#
+# Usage:
+#   bash scripts/dispatch_codex.sh --comp-dir DIR --exp-id ID --task-spec PATH [--timeout SEC] [--dry-run]
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COMP_DIR=""
+EXP_ID=""
+TASK_SPEC=""
+DRY_RUN=0
+
+# Optional user overrides (zero hardcoding by default)
+CODEX_BIN="codex"
+CODEX_SANDBOX_MODE="workspace-write"
+CODEX_EXTRA_ARGS=""
+CODEX_EXEC_TIMEOUT=1800
+AUTODL_NETWORK_TURBO=0
+
+if [[ -f "${REPO_ROOT}/config/codex.env" ]]; then
+  # shellcheck disable=SC1091
+  source "${REPO_ROOT}/config/codex.env"
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --comp-dir) COMP_DIR="$2"; shift 2 ;;
+    --exp-id) EXP_ID="$2"; shift 2 ;;
+    --task-spec) TASK_SPEC="$2"; shift 2 ;;
+    --timeout) CODEX_EXEC_TIMEOUT="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help)
+      echo "Usage: bash scripts/dispatch_codex.sh --comp-dir DIR --exp-id ID --task-spec PATH [--timeout SEC] [--dry-run]"
+      exit 0
+      ;;
+    *) echo "Unknown arg: $1" >&2; exit 1 ;;
+  esac
+done
+
+if [[ -z "${COMP_DIR}" || -z "${EXP_ID}" || -z "${TASK_SPEC}" ]]; then
+  echo "ERROR: --comp-dir, --exp-id, and --task-spec are required." >&2
+  exit 1
+fi
+
+COMP_DIR="$(cd "${COMP_DIR}" && pwd)"
+TASK_SPEC="$(cd "$(dirname "${TASK_SPEC}")" && pwd)/$(basename "${TASK_SPEC}")"
+
+if [[ ! -f "${TASK_SPEC}" ]]; then
+  echo "ERROR: Task spec not found: ${TASK_SPEC}" >&2
+  exit 1
+fi
+
+mkdir -p "${COMP_DIR}/experiments/${EXP_ID}" "${COMP_DIR}/logs" "${COMP_DIR}/tasks"
+
+LOG_FILE="${COMP_DIR}/logs/${EXP_ID}_codex_exec.log"
+LAST_MSG_FILE="${COMP_DIR}/tasks/${EXP_ID}_codex_last.txt"
+PROMPT_FILE="${COMP_DIR}/tasks/${EXP_ID}_codex_prompt.md"
+
+# Build isolated shim dir that blocks any Kaggle submit/push/upload inside Codex
+SHIM_DIR="$(mktemp -d)"
+EMPTY_KAGGLE_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "${SHIM_DIR}" "${EMPTY_KAGGLE_DIR}"
+}
+trap cleanup EXIT
+
+REAL_KAGGLE="$(command -v kaggle || true)"
+cat > "${SHIM_DIR}/kaggle" <<SHIM
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    submit|push|create|version)
+      echo "FORBIDDEN_IN_CODEX: Codex is strictly prohibited from running Kaggle submit/push/upload commands." >&2
+      exit 126
+      ;;
+  esac
+done
+if [[ -n "${REAL_KAGGLE}" ]]; then
+  exec "${REAL_KAGGLE}" "\$@"
+else
+  echo "kaggle CLI not installed" >&2
+  exit 127
+fi
+SHIM
+chmod +x "${SHIM_DIR}/kaggle"
+
+cat > "${PROMPT_FILE}" <<PROMPT
+You are the disciplined ML Execution Engineer (Codex) operating under the agy2cdx contract.
+
+HARD RULES (VIOLATION = AUTOMATIC REJECTION):
+1. Execute ONLY the single-variable task described in the Task Spec below inside \`experiments/${EXP_ID}/\`.
+2. NEVER modify \`locked/*\`, \`registry/*\`, \`state/*\`, or \`backbones/*\`.
+3. NEVER read or touch \`locked/lockbox_idx.json\` (it is a sealed holdout lockbox).
+4. NEVER submit to Kaggle, push kernels, or upload datasets.
+5. ZERO MAGIC NUMBERS: Every tunable parameter (thresholds, blend weights, temperatures, clips) MUST be fitted strictly inside Nested K-Fold CV (fit on K-1 folds, transform held-out fold k) and log fold-wise params & neighbor perturbations.
+6. Implement the exact test inference/post-processing parity check: pass a validation fold subset through the exact test inference function and save \`parity_val_pred.npy\` + \`parity_val_indices.npy\`.
+7. Run the smoke test first, then the full Nested CV run, and write \`experiments/${EXP_ID}/run_summary.json\`.
+8. Report ONLY raw facts and file paths — no optimistic spin.
+
+---
+TASK SPEC:
+$(cat "${TASK_SPEC}")
+PROMPT
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  # Verify credential stripping works in dry-run mode
+  ENV_CHECK="$(
+    env -u KAGGLE_API_TOKEN -u KAGGLE_KEY -u KAGGLE_USERNAME \
+      KAGGLE_CONFIG_DIR="${EMPTY_KAGGLE_DIR}" \
+      PATH="${SHIM_DIR}:${PATH}" \
+      python3 -c '
+import json, os, subprocess
+r = subprocess.run(["kaggle", "competitions", "submit", "-c", "x", "-f", "y", "-m", "z"], capture_output=True, text=True)
+print(json.dumps({
+    "dry_run": True,
+    "kaggle_api_token_scrubbed": "KAGGLE_API_TOKEN" not in os.environ,
+    "kaggle_key_scrubbed": "KAGGLE_KEY" not in os.environ,
+    "kaggle_username_scrubbed": "KAGGLE_USERNAME" not in os.environ,
+    "kaggle_config_dir_isolated": os.environ.get("KAGGLE_CONFIG_DIR") != os.path.expanduser("~/.kaggle"),
+    "kaggle_submit_blocked_rc": r.returncode,
+    "kaggle_submit_blocked_msg": r.stderr.strip(),
+}))
+'
+  )"
+  echo "${ENV_CHECK}"
+  exit 0
+fi
+
+if [[ "${AUTODL_NETWORK_TURBO}" == "1" && -f /etc/network_turbo ]]; then
+  # shellcheck disable=SC1091
+  source /etc/network_turbo || true
+fi
+
+if ! command -v "${CODEX_BIN}" >/dev/null 2>&1; then
+  echo "ERROR: Codex binary '${CODEX_BIN}' not found in PATH." >&2
+  exit 127
+fi
+
+TIMEOUT_CMD=()
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_CMD=(timeout "${CODEX_EXEC_TIMEOUT}")
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_CMD=(gtimeout "${CODEX_EXEC_TIMEOUT}")
+fi
+
+# shellcheck disable=SC2206
+EXTRA_ARR=(${CODEX_EXTRA_ARGS})
+
+set +e
+env -u KAGGLE_API_TOKEN -u KAGGLE_KEY -u KAGGLE_USERNAME \
+  KAGGLE_CONFIG_DIR="${EMPTY_KAGGLE_DIR}" \
+  PATH="${SHIM_DIR}:${PATH}" \
+  "${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"}" "${CODEX_BIN}" exec \
+    --cd "${COMP_DIR}" \
+    --sandbox "${CODEX_SANDBOX_MODE}" \
+    --output-last-message "${LAST_MSG_FILE}" \
+    "${EXTRA_ARR[@]+"${EXTRA_ARR[@]}"}" \
+    - < "${PROMPT_FILE}" > "${LOG_FILE}" 2>&1
+RC=$?
+set -e
+
+echo "=== dispatch_codex summary (exp_id=${EXP_ID}, rc=${RC}) ==="
+echo "log_file: ${LOG_FILE}"
+echo "last_message_file: ${LAST_MSG_FILE}"
+if [[ -f "${LAST_MSG_FILE}" ]]; then
+  echo "--- last message (truncated to 80 lines) ---"
+  tail -n 80 "${LAST_MSG_FILE}"
+else
+  echo "--- log tail (last 60 lines) ---"
+  tail -n 60 "${LOG_FILE}"
+fi
+exit "${RC}"

@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TitleBlindNotebookAudit",
+  "description": "Strict forensic audit of a public Kaggle notebook stripped of title/LB hype.",
+  "type": "object",
+  "required": [
+    "kernel_ref",
+    "audit_verdict_tier",
+    "is_blend_of_blends",
+    "has_real_training_or_weights",
+    "has_reproducible_cv",
+    "oof_acquisition_mode",
+    "estimated_repro_hours",
+    "magic_numbers_found",
+    "leakage_risks",
+    "inference_parity_risks",
+    "extractable_tricks",
+    "summary"
+  ],
+  "properties": {
+    "kernel_ref": {
+      "type": "string",
+      "description": "Sanitized identifier or ref without marketing title."
+    },
+    "audit_verdict_tier": {
+      "type": "string",
+      "enum": ["TIER_A", "TIER_B", "TIER_C"],
+      "description": "TIER_A=clean backbone; TIER_B=trick donor only; TIER_C=clickbait/toxic/leaked reject."
+    },
+    "is_blend_of_blends": {
+      "type": "boolean",
+      "description": "True if notebook merely combines other public submission CSVs without training or real OOF."
+    },
+    "has_real_training_or_weights": {
+      "type": "boolean"
+    },
+    "has_reproducible_cv": {
+      "type": "boolean"
+    },
+    "oof_acquisition_mode": {
+      "type": "string",
+      "enum": [
+        "PUBLIC_OOF_AVAILABLE",
+        "ZERO_TRAIN_CHECKPOINT_INFERENCE",
+        "CLEAN_REPRO_REQUIRED",
+        "BLACKBOX_NO_OOF_FORBIDDEN"
+      ]
+    },
+    "estimated_repro_hours": {
+      "type": "number",
+      "minimum": 0
+    },
+    "model_family": {
+      "type": "string"
+    },
+    "magic_numbers_found": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["location", "value", "suspicion"],
+        "properties": {
+          "location": { "type": "string" },
+          "value": { "type": "string" },
+          "suspicion": { "type": "string" }
+        }
+      }
+    },
+    "leakage_risks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "location", "evidence"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+          "location": { "type": "string" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "inference_parity_risks": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "extractable_tricks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "category", "mechanism", "needs_nested_cv"],
+        "properties": {
+          "name": { "type": "string" },
+          "category": { "type": "string" },
+          "mechanism": { "type": "string" },
+          "needs_nested_cv": { "type": "boolean" }
+        }
+      }
+    },
+    "summary": {
+      "type": "string"
+    }
+  }
+}

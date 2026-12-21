@@ -1,0 +1,56 @@
+{
+  "competition_slug": "<slug>",
+  "competition_mode": "classic_csv",
+  "task_type": "tabular_binary",
+  "metric_name": "rmse",
+  "higher_is_better": false,
+  "eval_mode": "overall_oof",
+  "target_col": "target",
+  "id_col": "id",
+  "fold_col": "fold",
+  "n_folds": 5,
+  "data_dir": "/root/autodl-tmp/competitions/<slug>/data",
+  "sample_submission_path": "/root/autodl-tmp/competitions/<slug>/data/sample_submission.csv",
+  "locked_files": {
+    "metric": "locked/metric.py",
+    "folds": "locked/folds.csv",
+    "lockbox": "locked/lockbox_idx.json",
+    "hashes": {}
+  },
+  "code_competition": {
+    "kernel_dir": "submission_kernel",
+    "kernel_slug": "",
+    "offline_verified": false
+  },
+  "budget": {
+    "max_experiments": 20,
+    "max_hours": 4.0,
+    "max_consecutive_no_gain": 5,
+    "max_pivot_cycles": 1,
+    "max_repro_hours": 2.0,
+    "max_supplement_train_runs": 1,
+    "max_supplement_hours": 2.0
+  },
+  "validation": {
+    "min_fold_improve_ratio": 0.60,
+    "bootstrap_resamples": 1000,
+    "bootstrap_alpha": 0.05,
+    "apply_bonferroni_looks": true,
+    "lockbox_min_samples": 5000,
+    "lockbox_fraction": 0.10,
+    "lockbox_max_opens": 1
+  },
+  "plateau": {
+    "perturb_fractions": [0.05, 0.10],
+    "min_neighbor_pass_ratio": 0.75,
+    "max_fold_param_cv": 0.35,
+    "min_abs_gain": 1e-6
+  },
+  "sanity": {
+    "inference_parity_atol": 1e-5,
+    "ks_shift_warn_threshold": 0.10,
+    "ks_shift_fail_threshold": 0.25,
+    "suspicious_jump_rel_threshold": 0.02,
+    "suspicious_jump_history_mult": 3.0
+  }
+}

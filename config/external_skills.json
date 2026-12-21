@@ -1,0 +1,79 @@
+{
+  "search_roots": [
+    "~/.gemini/config/skills",
+    "~/.codex/skills",
+    "~/.claude/skills",
+    ".agents/skills",
+    "/root/autodl-tmp/skills"
+  ],
+  "skills": {
+    "public_intel": {
+      "canonical_name": "nvidia-kaggle-skill",
+      "repo": "https://github.com/NVIDIA/nvidia-kaggle.git",
+      "aliases": ["nvidia-kaggle-skill", "nvidia-kaggle"],
+      "purpose": "Public competition info, top/diverse kernels, discussions, writeups, submission quota, and kernel push.",
+      "key_scripts": [
+        "scripts/fetch_competition_info.py",
+        "scripts/kernel_ingest.py",
+        "scripts/kernel_query.py",
+        "scripts/kernel_read.py",
+        "scripts/fetch_top_kernel_scores.py",
+        "scripts/discussion_ingest.py",
+        "scripts/discussion_query.py",
+        "scripts/discussion_read.py",
+        "scripts/submission_quota.py",
+        "scripts/submission_history.py",
+        "scripts/submit_kernel.py"
+      ],
+      "caution": "Uses KAGGLE_API_TOKEN. Never run submit_kernel.py or upload_dataset.py without explicit user approval (guarded by PreToolUse force_ask)."
+    },
+    "experience_climb": {
+      "canonical_name": "kaggle-score-climb",
+      "repo": "https://github.com/changQiangXia/KExperienceSkill.git",
+      "aliases": ["kaggle-score-climb", "KExperienceSkill", "climb"],
+      "purpose": "264 verified past Kaggle competitions, GM decision claims, FDR/Bonferroni OOF reporting, LB noise, and CSV submission guard.",
+      "key_scripts": [
+        "scripts/case_search.py",
+        "scripts/case_card.py",
+        "scripts/gm_claim_search.py",
+        "scripts/plan_builder.py",
+        "scripts/plan_tracker.py",
+        "scripts/oof_report.py",
+        "scripts/lb_noise.py",
+        "scripts/submission_guard.py"
+      ]
+    },
+    "download_accel": {
+      "canonical_name": "kaggle-download-accelerator",
+      "repo": "https://github.com/changQiangXia/KAccelerator.git",
+      "aliases": ["kaggle-download-accelerator", "KAccelerator"],
+      "purpose": "Resumable parallel range download for Kaggle competition files, public kernel outputs/weights/OOFs, HF models, and GitHub releases.",
+      "key_scripts": [
+        "scripts/fetch_kernel_output_version.py",
+        "scripts/fetch_kaggle_file.py",
+        "scripts/kaggle_signed_url.py",
+        "scripts/parallel_range_download.sh"
+      ]
+    },
+    "kaggle_ops": {
+      "canonical_name": "agentic-kaggle-skill",
+      "repo": "https://github.com/changQiangXia/KSkills.git",
+      "aliases": ["agentic-kaggle-skill", "KSkills"],
+      "purpose": "Kaggle rules, Classic CSV vs Code/Notebook offline rerun architecture, producer/consumer packaging, and Kaggle GPU offload.",
+      "key_scripts": [
+        "scripts/make_folds.py",
+        "scripts/prepare_kaggle_dataset.py",
+        "scripts/prepare_kaggle_kernel.py",
+        "scripts/scaffold_competition.py"
+      ]
+    },
+    "hybrid_compute": {
+      "canonical_name": "hybrid-compute-autodl-colab",
+      "repo": "https://github.com/changQiangXia/AgyColabAutodl.git",
+      "aliases": ["hybrid-compute-autodl-colab", "AgyColabAutodl"],
+      "purpose": "Route single-GPU inference, zero-training OOF reconstruction, ablations, and overseas pulls to Google Colab Ultra (T4/L4/A100) while keeping AutoDL in No-GPU mode; tear down idle Colab runtimes.",
+      "key_scripts": [],
+      "caution": "Never pass KAGGLE_API_TOKEN or submission credentials to Colab; always checksum & parity-verify synced OOF/test artifacts on AutoDL."
+    }
+  }
+}

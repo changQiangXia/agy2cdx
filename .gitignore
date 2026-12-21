@@ -1,0 +1,15 @@
+# Local overrides & secrets (never commit)
+config/codex.env
+.env
+*.env
+
+# Python / OS artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.DS_Store
+
+# Competition runtime artifacts (if any temporary test runs happen inside repo)
+.tmp/
+*.log

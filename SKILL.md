@@ -1,0 +1,132 @@
+---
+name: agy2cdx
+description: >-
+  Autonomous Kaggle medal-hunting orchestrator uniting AGY (planner/dispatcher),
+  Codex (DeepSeek Flash max executor & hostile red-team auditor), deterministic
+  Nested-CV verification scripts, and 5 installed AutoDL/Colab Kaggle skills.
+  Use whenever the user asks to run, audit, post-process, ensemble, or improve
+  a Kaggle competition with minimal human intervention, strict anti-overfitting,
+  zero silent submissions, and verifiable OOF gains.
+---
+
+# `agy2cdx` — Autonomous Kaggle Orchestration & Anti-Bullshit Verification Kernel
+
+> **Core Philosophy**: Reuse verified public backbones before training; focus compute on rigorous Nested-CV post-processing, ensembling, and transferable tricks; enforce three-branch checks and balances (**AGY plans → Deterministic Scripts verify → Codex executes & skeptically falsifies**).
+
+## Iron Laws (NEVER Violate)
+
+1. **Zero Silent Submissions**: NEVER run `kaggle competitions submit`, `kaggle kernels push`, `submit_kernel.py`, `upload_dataset.py`, or `submit_kaggle.sh` without explicit user approval in chat. Wait for the user's command; once approved, submit smoothly via [submit_kaggle.sh](./scripts/submit_kaggle.sh) (protected by `PreToolUse force_ask`).
+2. **No Artifact, No Claim (Anti-False-Reporting)**: NEVER compute, cherry-pick, or summarize CV scores from raw logs or memory. Every score reported to the user MUST come verbatim from [render_report.py](./scripts/render_report.py) reading machine-owned ledgers (`registry/experiments.jsonl`, `state/loop_state.json`).
+3. **Immutable Ground Truth**: After Phase 0 sealing (`seal_locked.py --seal`), NEVER touch `locked/*` (`metric.py`, `folds.csv`, `lockbox_idx.json`) or hand-edit `registry/*.jsonl` / `state/loop_state.json`.
+4. **Zero Magic Numbers**: Strip ALL hardcoded thresholds, blend weights, multipliers, and clips copied from public notebooks. Every tunable parameter MUST pass the 4-stage Nested CV sweep + ±5%/±10% Plateau + Fold Stability + Leave-One-Out Ablation protocol.
+5. **Strict Lockbox Quarantine**: When `n_samples >= 5000`, `locked/lockbox_idx.json` reserves 10% of OOF rows. Neither AGY nor Codex may read or fit on Lockbox indices during search. Open it AT MOST ONCE at Graduation Gate via `check_graduation.py --open-lockbox`.
+6. **Honest Autonomous Loop**: Keep iterating until ALL 6 Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
+
+---
+
+## Five-Skill Ecosystem Orchestration
+
+Before improvising tools, run [preflight_autodl.sh](./scripts/preflight_autodl.sh) to probe GPU/disk/Codex/Colab and resolve your 5 installed skills (see [external_skills_bridge.md](./references/external_skills_bridge.md)):
+
+| Role | Installed Skill | When to Invoke |
+| :--- | :--- | :--- |
+| Public Zone Intel | `nvidia-kaggle-skill` | Phase 0/1/Pivot: fetch competition metadata, top & diverse public kernels, discussions, quota |
+| Past Experience & Stats | `kaggle-score-climb` (`KExperienceSkill`) | Phase 0/2/Pivot: search 264 past cases (`case_search.py`), GM claims, `lb_noise.py`, `submission_guard.py` |
+| Fast Resumable Pulls | `kaggle-download-accelerator` (`KAccelerator`) | Phase 0/1: download data, public kernel outputs/fold checkpoints (`fetch_kernel_output_version.py`), HF weights |
+| Competition Ops & Code Mode | `agentic-kaggle-skill` (`KSkills`) | Phase 0/4: rules, Classic CSV vs Code/Notebook offline-rerun packaging & Kaggle GPU offload |
+| Hybrid GPU Dispatch | `hybrid-compute-autodl-colab` (`AgyColabAutodl`) | Phase 2: keep AutoDL in No-GPU mode; offload zero-training OOF reconstruction & single-GPU inference to Colab Ultra (`L4`/`T4`) and tear down idle runtimes |
+
+**Colab Safety Rule**: Never pass `KAGGLE_API_TOKEN` or submit credentials to Colab. Always run `verify_exp.py` back on AutoDL after syncing Colab artifacts.
+
+---
+
+## State Machine Workflow (Phase 0 → Phase 4)
+
+### Phase 0 — Competition Setup, CV Design & Lockbox Seal (Once)
+Read [phase0_cv_and_audit.md](./references/phase0_cv_and_audit.md) before locking folds.
+1. Run preflight & initialize workspace:
+   ```bash
+   bash scripts/preflight_autodl.sh
+   bash scripts/init_competition.sh --slug <slug> --comp-dir <comp_dir> --mode <classic_csv|code_notebook> --metric <name> --higher-is-better <true|false> --activate
+   ```
+2. Gather competition facts via `nvidia-kaggle-skill` (`fetch_competition_info.py`) and classify submission mode (`classic_csv` vs `code_notebook` per `agentic-kaggle-skill`).
+3. Query **BOTH** past experience (`kaggle-score-climb`: `case_search.py --deep`, `gm_claim_search.py`) **AND** your persistent code vault (`tricks_vault/vault_index.jsonl`) to seed `registry/idea_backlog.md`.
+4. Download data cleanly via `kaggle-download-accelerator`.
+5. Run data & leakage audit (Group/Time/Stratified/Duplicates + Adversarial Validation). If Adversarial Validation AUC > 0.65, log shift warning and align folds accordingly.
+6. Implement exact official `locked/metric.py` (with `--self-test`), write `locked/folds.csv`, generate the 10% OOF Lockbox (`python3 scripts/lockbox_split.py --comp-dir <comp_dir>`), and **SEAL**:
+   ```bash
+   python3 scripts/seal_locked.py --comp-dir <comp_dir> --seal
+   ```
+
+### Phase 1 — Title-Blind Public Notebook Forensic Audit
+Read [public_blind_audit_rubric.md](./references/public_blind_audit_rubric.md).
+1. Use `nvidia-kaggle-skill` (`kernel_ingest.py`, `kernel_query.py`, `kernel_read.py`, `discussion_ingest.py`) to collect both top-scoring AND diverse/high-voted public notebooks and key discussions.
+2. **NEVER skim or trust titles/claimed LB scores.** Run Codex cell-by-cell blind audit on each candidate notebook (marketing titles & LB claims are automatically redacted):
+   ```bash
+   bash scripts/audit_codex.sh --mode notebook_blind_audit --comp-dir <comp_dir> \
+     --kernel-ref <ref> --notebook-path <local_ipynb> --out <comp_dir>/public_audits/<ref>.json
+   ```
+3. Enforce Tiering:
+   - `TIER_A`: Clean backbone candidate.
+   - `TIER_B`: Extractable trick(s) only → queue in `registry/idea_backlog.md` (magic numbers stripped).
+   - `TIER_C`: Blend-of-blends, LB magic hype, or HIGH leakage → **QUARANTINE & REJECT**.
+
+### Phase 2 — Tiered OOF Acquisition & Anchor Baseline
+Follow the **Tiered OOF-First Hierarchy** (minimal training, zero blind LB guessing):
+1. **Priority 1 (Zero Training)**: Download published fold checkpoints or clean OOF via `kaggle-download-accelerator` (`fetch_kernel_output_version.py`). If checkpoints exist without OOF, dispatch inference-only OOF reconstruction on Colab Ultra (`hybrid-compute-autodl-colab`) or local GPU and sync `oof.npy` + `test_pred.npy` back to `backbones/<name>/`.
+2. **Priority 2 (One-Time Clean Repro, ≤ 2h)**: If the best `TIER_A` backbone has clean CV training code but no saved weights/OOF and fits within `max_repro_hours` (2h), run ONE clean reproduction on our locked folds and cache outputs permanently in `backbones/<name>/`.
+3. **Priority 3 (Black-Box Ban)**: Pure `submission.csv` black-boxes with no OOF are **FORBIDDEN** from parametric post-processing optimization.
+4. Strip any public magic constants from the top `TIER_A` backbone, verify & register it as the `ANCHOR_BASELINE`:
+   ```bash
+   python3 scripts/verify_exp.py --comp-dir <comp_dir> --exp-id exp_000_anchor --oof <oof> --test <test> --skip-parity-for-anchor
+   python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id exp_000_anchor --oof <oof> --is-anchor --hypothesis "Verified Tier-A anchor (magic numbers stripped)"
+   ```
+
+### Phase 3 — Autonomous Self-Auditing Iteration Loop
+Read [postprocess_protocol.md](./references/postprocess_protocol.md) and [error_analysis_pivot.md](./references/error_analysis_pivot.md).
+Repeat until Graduation Gate passes or Circuit Breaker fires:
+1. **Pick ONE Single-Variable Hypothesis** from `registry/idea_backlog.md` (prioritizing verified `tricks_vault/` modules, `kaggle-score-climb` analogies, `TIER_B` extracted tricks, diverse `TIER_A` blending, and error-analysis findings).
+2. **Write Structured Contract**: Create `tasks/<exp_id>_spec.md` from [task_spec.md](./templates/task_spec.md).
+3. **Dispatch Codex (Executor)**:
+   ```bash
+   bash scripts/dispatch_codex.sh --comp-dir <comp_dir> --exp-id <exp_id> --task-spec <comp_dir>/tasks/<exp_id>_spec.md
+   ```
+   Codex implements inside `experiments/<exp_id>/`, runs 4-stage Nested CV sweep (`param_sweep.py`), saves `oof_pred.npy`, `test_pred.npy`, `parity_val_pred.npy`, `parity_val_indices.npy`, `sweep_summary.json`, and `run_summary.json`.
+4. **Deterministic Verification & Scoring (Truth Engine)**:
+   ```bash
+   python3 scripts/verify_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
+     --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> [--submission-csv <sub>]
+   python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> \
+     --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--touched-pipeline]
+   ```
+5. **Tiered Red-Team Audit (Hostile Falsification)**:
+   - If `evaluate.py` outputs `SUSPICIOUS_AUDIT_REQUIRED` or `AUDIT_REQUIRED`, IMMEDIATELY run Codex skeptical audit (AGY narrative excluded!):
+     ```bash
+     bash scripts/audit_codex.sh --mode suspicious_jump --comp-dir <comp_dir> --exp-id <exp_id> --out <comp_dir>/experiments/<exp_id>/audit.json
+     python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> --promote-audited --audit-json <comp_dir>/experiments/<exp_id>/audit.json
+     ```
+6. **Saturation Pivot (Two-Stage Ceiling Escape)**:
+   - If `consecutive_no_gain >= max_consecutive_no_gain` (default 5) and `pivot_cycles_used == 0`:
+     - Run structured **Error Analysis** on worst OOF errors + re-scan `nvidia-kaggle-skill` for low-correlation diverse `TIER_A` model families (zero-train OOF recon first) + re-query `kaggle-score-climb`.
+     - If a clear diversity gap remains and budget allows, at most **1 targeted lightweight supplement** (≤ 2h, tracked via `check_graduation.py --record-supplement`).
+     - Mark pivot via `python3 scripts/check_graduation.py --comp-dir <comp_dir> --record-pivot`.
+
+### Phase 4 — Final LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
+1. Run **Stage 4 Leave-One-Out Ablation** on the candidate multi-step post-processing/ensemble chain, pruning every redundant step and saving `experiments/<best_exp_id>/loo_ablation.json`.
+2. For `code_notebook` competitions, have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (following `agentic-kaggle-skill` hidden-test rules) and verify locally.
+3. Run mandatory **Final Codex Red-Team Audit**:
+   ```bash
+   bash scripts/audit_codex.sh --mode final_graduation --comp-dir <comp_dir> --exp-id <best_exp_id> --out <comp_dir>/experiments/<best_exp_id>/final_audit.json
+   ```
+4. Check Graduation Gate & open the 10% Lockbox ONCE (if checks 1–5 are green):
+   ```bash
+   python3 scripts/check_graduation.py --comp-dir <comp_dir> --final-audit-json <final_audit.json> --open-lockbox --evaluate-breaker
+   ```
+   - If Lockbox fails (`LOCKBOX_OVERFIT_REJECTED`) → candidate was overfit! Reject honestly; do NOT submit.
+5. If `GRADUATION_PASS`, promote any genuinely new, generalizable trick into `tricks_vault/` via [promote_trick.py](./scripts/promote_trick.py).
+6. **Render Unmodified Machine Truth Report & STOP for User Approval**:
+   ```bash
+   python3 scripts/render_report.py --comp-dir <comp_dir>
+   ```
+   Paste the machine truth report verbatim. **Wait for the user's explicit submission instruction.**
+7. **On User Command ("提交")**: Execute [submit_kaggle.sh](./scripts/submit_kaggle.sh) (user clicks Approve on `force_ask`), then once Kaggle scores it, log the real LB via `python3 scripts/cv_lb_check.py --comp-dir <comp_dir> --record-lb --exp-id <id> --lb <score>`. If `CV_BROKEN` triggers, freeze blind tuning and diagnose immediately!
