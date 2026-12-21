@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 726" width="1120" height="726" role="img" aria-label="agy2cdx Three-Branch Autonomous Kaggle Architecture">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1020"/>
+      <stop offset="50%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#0B1324"/>
+    </linearGradient>
+    <radialGradient id="glowIndigo" cx="50%" cy="18%" r="48%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="80%" cy="65%" r="42%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="20%" cy="65%" r="42%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cardIndigo" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1B4B" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#171E38" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="cardAmber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1F1912" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#171923" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="cardEmerald" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D221D" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#111C24" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="cardRose" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#27131E" stop-opacity="0.96"/>
+      <stop offset="50%" stop-color="#1B162B" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0F2421" stop-opacity="0.96"/>
+    </linearGradient>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#818CF8"/>
+    </marker>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8"/>
+    </marker>
+    <marker id="arrowRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FB7185"/>
+    </marker>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 700; fill: #F8FAFC; letter-spacing: 0.3px; }
+      .subtitle { font-size: 12.5px; font-weight: 500; fill: #94A3B8; }
+      .card-title { font-size: 15.5px; font-weight: 700; fill: #F8FAFC; }
+      .body { font-size: 12.5px; fill: #CBD5E1; }
+      .code { font-size: 11.8px; font-weight: 600; }
+      .pill-title { font-size: 11.5px; font-weight: 700; fill: #E0F2FE; }
+      .pill-sub { font-size: 11px; fill: #94A3B8; }
+      .edge-label { font-size: 11.5px; font-weight: 600; fill: #CBD5E1; }
+      .step-text { font-size: 11.8px; fill: #E2E8F0; }
+    </style>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1120" height="726" rx="18" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1120" height="726" rx="18" fill="url(#glowIndigo)"/>
+  <rect x="0" y="0" width="1120" height="726" rx="18" fill="url(#glowAmber)"/>
+  <rect x="0" y="0" width="1120" height="726" rx="18" fill="url(#glowEmerald)"/>
+  <rect x="1" y="1" width="1118" height="724" rx="17" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="560" y="42" text-anchor="middle" class="sans title">agy2cdx · 三权分立自治架构 × 5 外部 Skill 协同</text>
+  <text x="560" y="64" text-anchor="middle" class="sans subtitle">AGY Plans &amp; Orchestrates  ·  Codex Executes &amp; Falsifies  ·  Deterministic Scripts Verify &amp; Gate</text>
+
+  <!-- Top Strip: 5 External Skills Ecosystem -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="84" width="1032" height="84" rx="12" fill="#0F1B2D" stroke="#1E3A5F" stroke-width="1.2"/>
+  </g>
+  <text x="64" y="106" class="sans" font-size="11.5" font-weight="700" fill="#38BDF8" letter-spacing="0.8">5 EXTERNAL SKILLS ECOSYSTEM (ZERO WHEEL-REINVENTION)</text>
+
+  <g>
+    <rect x="62" y="116" width="192" height="40" rx="8" fill="#13253D" stroke="#0284C7" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="158" y="133" text-anchor="middle" class="mono pill-title">nvidia-kaggle-skill</text>
+    <text x="158" y="149" text-anchor="middle" class="sans pill-sub">公开区 Kernels / 讨论</text>
+
+    <rect x="263" y="116" width="192" height="40" rx="8" fill="#13253D" stroke="#0284C7" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="359" y="133" text-anchor="middle" class="mono pill-title">kaggle-score-climb</text>
+    <text x="359" y="149" text-anchor="middle" class="sans pill-sub">264 场历史经验 / GM 断言</text>
+
+    <rect x="464" y="116" width="192" height="40" rx="8" fill="#13253D" stroke="#0284C7" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="560" y="133" text-anchor="middle" class="mono pill-title">KAccelerator</text>
+    <text x="560" y="149" text-anchor="middle" class="sans pill-sub">断点并发下载权重 / OOF</text>
+
+    <rect x="665" y="116" width="192" height="40" rx="8" fill="#13253D" stroke="#0284C7" stroke-opacity="0.55" stroke-width="1"/>
+    <text x="761" y="133" text-anchor="middle" class="mono pill-title">agentic-kaggle-skill</text>
+    <text x="761" y="149" text-anchor="middle" class="sans pill-sub">Classic / Code 赛题规范</text>
+
+    <rect x="866" y="116" width="192" height="40" rx="8" fill="#13253D" stroke="#06B6D4" stroke-opacity="0.7" stroke-width="1"/>
+    <text x="962" y="133" text-anchor="middle" class="mono pill-title">hybrid-compute</text>
+    <text x="962" y="149" text-anchor="middle" class="sans pill-sub">AutoDL 无卡 + Colab 算力</text>
+  </g>
+
+  <!-- Connector: External Skills <-> AGY -->
+  <line x1="560" y1="168" x2="560" y2="198" stroke="#22D3EE" stroke-width="1.8" stroke-dasharray="4 3" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)"/>
+
+  <!-- Top Center Card: AGY Orchestrator -->
+  <g filter="url(#shadow)">
+    <rect x="240" y="202" width="640" height="122" rx="14" fill="url(#cardIndigo)" stroke="#6366F1" stroke-width="1.6"/>
+  </g>
+  <rect x="262" y="218" width="90" height="22" rx="11" fill="#4F46E5"/>
+  <text x="307" y="233" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#FFFFFF">BRANCH 1</text>
+  <text x="366" y="235" class="sans card-title">AGY · 策略主控与编排大脑 (Orchestrator)</text>
+
+  <text x="264" y="262" class="sans body">•  统一编排 5 个外部 Skill 与本地 <tspan class="mono code" fill="#A5B4FC">tricks_vault/</tspan>，零训练优先重构公开底座 OOF</text>
+  <text x="264" y="285" class="sans body">•  维护 <tspan class="mono code" fill="#A5B4FC">idea_backlog.md</tspan> 排序池，严格遵循「单变量假设」拆解任务单</text>
+  <text x="264" y="308" class="sans body">•  <tspan font-weight="700" fill="#FDE68A">绝对禁止手算或口头报分</tspan>（无机器落盘产物不准宣称提升，根治谎报军情）</text>
+
+  <!-- Arrows from AGY down to Codex (Left) and Truth Engine (Right) -->
+  <path d="M 410 324 L 410 350 L 286 350 L 286 378" fill="none" stroke="#818CF8" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+  <rect x="264" y="338" width="174" height="22" rx="6" fill="#1E1B4B" stroke="#6366F1" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="351" y="353" text-anchor="middle" class="sans edge-label">Task Spec 单变量契约</text>
+
+  <path d="M 710 324 L 710 350 L 834 350 L 834 378" fill="none" stroke="#818CF8" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+  <rect x="682" y="338" width="174" height="22" rx="6" fill="#1E1B4B" stroke="#6366F1" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="769" y="353" text-anchor="middle" class="sans edge-label">机器验真 &amp; 客观战报直出</text>
+
+  <!-- Middle Left Card: Codex -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="384" width="484" height="186" rx="14" fill="url(#cardAmber)" stroke="#F59E0B" stroke-width="1.5"/>
+  </g>
+  <rect x="64" y="400" width="90" height="22" rx="11" fill="#D97706"/>
+  <text x="109" y="415" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#FFFFFF">BRANCH 2</text>
+  <text x="166" y="417" class="sans card-title">Codex · 执行与毒舌红队 (DeepSeek Flash max)</text>
+
+  <text x="66" y="446" class="sans body">•  <tspan class="mono code" fill="#FCD34D">dispatch_codex.sh</tspan>：隔离目录单变量实现，严禁硬编码魔法数</text>
+  <text x="66" y="471" class="sans body">•  <tspan class="mono code" fill="#FCD34D">audit_codex.sh</tspan>：独立只读红队，不喂 AGY 乐观叙事</text>
+  <text x="84" y="494" class="sans" font-size="12" fill="#CBD5E1">↳  公开 Notebook 去标题党逐 Cell 盲审（Tier A / B / C 分级）</text>
+  <text x="84" y="516" class="sans" font-size="12" fill="#CBD5E1">↳  <tspan class="mono code" fill="#FCA5A5">SUSPICIOUS_JUMP</tspan> / 改管道 / 毕业终审反向证伪抓泄漏</text>
+  <text x="66" y="544" class="sans body">•  <tspan font-weight="700" fill="#FDBA74">物理凭证剥离</tspan>：清空 Kaggle Key/Token + 拦死 submit/push</text>
+
+  <!-- Bidirectional Cross-Check Arrow -->
+  <line x1="532" y1="477" x2="588" y2="477" stroke="#94A3B8" stroke-width="2" marker-start="url(#arrowSlate)" marker-end="url(#arrowSlate)"/>
+  <text x="560" y="466" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#94A3B8">校验</text>
+  <text x="560" y="495" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#94A3B8">制衡</text>
+
+  <!-- Middle Right Card: Deterministic Scripts -->
+  <g filter="url(#shadow)">
+    <rect x="592" y="384" width="484" height="186" rx="14" fill="url(#cardEmerald)" stroke="#10B981" stroke-width="1.5"/>
+  </g>
+  <rect x="612" y="400" width="90" height="22" rx="11" fill="#059669"/>
+  <text x="657" y="415" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#FFFFFF">BRANCH 3</text>
+  <text x="714" y="417" class="sans card-title">确定性脚本 · 铁面会计 (Truth Engine)</text>
+
+  <text x="614" y="446" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">verify_exp.py</tspan>：推理一致 <tspan class="mono code" fill="#6EE7B7">&lt;1e-5</tspan> · KS 分布检 · 锁箱扫描</text>
+  <text x="614" y="471" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">param_sweep.py</tspan>：粗扫 → Nested → ±5~10% 平台期 → LOO</text>
+  <text x="614" y="496" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">evaluate.py</tspan>：Paired Bootstrap 95% CI + Bonferroni 记账</text>
+  <text x="614" y="521" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">check_graduation.py</tspan>：6 道毕业门禁 + 10% 只读 OOF 锁箱</text>
+  <text x="614" y="546" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">cv_lb_check.py</tspan>：CV 涨 LB 跌自动触发 <tspan class="mono code" fill="#FCA5A5">CV_BROKEN</tspan> 冻结</text>
+
+  <!-- Down Arrows into Bottom Guardrail & Approval Bar -->
+  <line x1="286" y1="570" x2="286" y2="602" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
+  <line x1="834" y1="570" x2="834" y2="602" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
+
+  <!-- Bottom Bar: Hard Guardrails & Smooth Human Approval Exit -->
+  <g filter="url(#shadow)">
+    <rect x="44" y="606" width="1032" height="94" rx="14" fill="url(#cardRose)" stroke="#F43F5E" stroke-opacity="0.75" stroke-width="1.5"/>
+  </g>
+  <rect x="64" y="620" width="112" height="22" rx="11" fill="#E11D48"/>
+  <text x="120" y="635" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#FFFFFF">HARD GUARDS</text>
+  <text x="188" y="636" class="sans" font-size="14.5" font-weight="700" fill="#FFE4E6">AGY Hooks 硬护栏 &amp; 唯一人类审批出口（没指令绝不交 · 有指令丝滑交）</text>
+
+  <!-- 3 Stage Pills inside Bottom Bar -->
+  <rect x="64" y="652" width="380" height="34" rx="8" fill="#1F101B" stroke="#FB7185" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="254" y="673" text-anchor="middle" class="sans step-text"><tspan class="mono code" fill="#FDA4AF">PreToolUse</tspan> (禁改锁/提交 <tspan class="mono code" fill="#FDA4AF">force_ask</tspan>) + <tspan class="mono code" fill="#FDA4AF">Stop Hook</tspan></text>
+
+  <line x1="448" y1="669" x2="474" y2="669" stroke="#FB7185" stroke-width="1.8" marker-end="url(#arrowRose)"/>
+
+  <rect x="480" y="652" width="256" height="34" rx="8" fill="#121D27" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="608" y="673" text-anchor="middle" class="sans step-text"><tspan class="mono code" fill="#6EE7B7">render_report.py</tspan> 机器直出战报</text>
+
+  <line x1="740" y1="669" x2="766" y2="669" stroke="#FB7185" stroke-width="1.8" marker-end="url(#arrowRose)"/>
+
+  <rect x="772" y="652" width="284" height="34" rx="8" fill="#0F2429" stroke="#38BDF8" stroke-opacity="0.6" stroke-width="1"/>
+  <text x="914" y="673" text-anchor="middle" class="sans step-text">你下指令 → <tspan class="mono code" fill="#38BDF8">submit_kaggle.sh</tspan> 丝滑交</text>
+</svg>

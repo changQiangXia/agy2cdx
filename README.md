@@ -1,4 +1,21 @@
-# `agy2cdx` — AGY × Codex 自治打 Kaggle Skill 仓库
+<div align="center">
+
+<h1>agy2cdx</h1>
+
+<p>
+  <strong>AGY × Codex 自治打 Kaggle 总控 Skill · 三权分立防谎报 · Nested-CV 硬门禁 · 丝滑可控提交</strong>
+</p>
+
+<p>
+  <a href="SKILL.md"><img src="https://img.shields.io/badge/Antigravity-Skill-6366F1?style=for-the-badge&logo=google&logoColor=white" alt="Antigravity Skill" /></a>
+  <img src="https://img.shields.io/badge/Codex-DeepSeek_Flash_Max-F59E0B?style=for-the-badge" alt="Codex DeepSeek Flash Max" />
+  <img src="https://img.shields.io/badge/Truth_Engine-Nested_CV_%2B_Lockbox-10B981?style=for-the-badge" alt="Nested CV + Lockbox" />
+  <img src="https://img.shields.io/badge/Submit_Guard-PreToolUse_force__ask-E11D48?style=for-the-badge" alt="Submit Guard" />
+</p>
+
+</div>
+
+---
 
 一套专治 **「Gemini 异想天开/谎报军情、公开区标题党走马观花、拍脑袋调参、过拟合、数据泄漏、CV/LB 脱节、私自提交」** 的 Antigravity（AGY）总控 Skill。
 
@@ -8,25 +25,9 @@
 
 ## 核心架构：三权分立 + 5 外部 Skill 协同
 
-```text
-                        ┌───────────────────────────────┐
-                        │   AGY (策略主控 & 编排大脑)    │
-                        │ • 编排 5 个已装外部 Skill      │
-                        │ • 维护 idea_backlog 单变量假设 │
-                        │ • 禁止手算分数 (禁谎报军情)     │
-                        └───────┬───────────────┬───────┘
-                                │               │
-          Task Spec (单变量契约) │               │ 机器校验 & 战报直出
-                                ▼               ▼
-┌───────────────────────────────────┐   ┌───────────────────────────────────┐
-│  Codex (DeepSeek Flash max)       │   │  确定性脚本 (铁面会计 & 硬护栏)     │
-│ • dispatch_codex.sh: 隔离执行     │   │ • verify_exp.py: 推理一致<1e-5/KS │
-│ • audit_codex.sh: 独立毒舌证伪    │   │ • param_sweep.py: 4段Nested+平台期│
-│   - 公开 Notebook 去标题逐cell盲审│   │ • evaluate.py: Bootstrap+Bonf记账 │
-│   - SUSPICIOUS_JUMP/终审反向挑刺  │   │ • check_graduation.py: 6门+10%锁箱│
-│ • 物理剥离所有 Kaggle 提交凭证     │   │ • PreToolUse(force_ask)+Stop Hook │
-└───────────────────────────────────┘   └───────────────────────────────────┘
-```
+<div align="center">
+  <img src="assets/architecture.svg" alt="agy2cdx Three-Branch Autonomous Kaggle Architecture" width="100%" />
+</div>
 
 ### 无缝编排的 5 个外部 Skill（零重复造轮子）
 
