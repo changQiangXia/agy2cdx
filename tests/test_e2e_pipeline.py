@@ -118,7 +118,7 @@ def test_pre_tool_guard(comp_dir: pathlib.Path) -> None:
         out = json.loads(r.stdout)
         assert out.get("decision") == "deny", f"Expected deny on shell '{bad_shell}', got {out}"
 
-    # Normal harmless command MUST return empty {} (preserves default policy without auto-allowing)
+    # Normal harmless command MUST return explicit decision="allow" per Antigravity PreToolUse contract
     payload = {
         "toolCall": {"id": "5", "name": "run_command", "args": {"CommandLine": "ls -la"}},
         "cwd": str(comp_dir),
@@ -126,7 +126,17 @@ def test_pre_tool_guard(comp_dir: pathlib.Path) -> None:
     }
     r = run(guard, stdin_text=json.dumps(payload))
     out = json.loads(r.stdout)
-    assert out == {}, f"Expected empty {{}} for normal command, got {out}"
+    assert out.get("decision") == "allow", f"Expected explicit allow for normal command, got {out}"
+
+    # Destructive root command MUST prompt with decision="ask"
+    payload = {
+        "toolCall": {"id": "6", "name": "run_command", "args": {"CommandLine": "rm -rf /tmp_bad && rm -rf /"}},
+        "cwd": str(comp_dir),
+        "workspacePaths": [str(comp_dir)],
+    }
+    r = run(guard, stdin_text=json.dumps(payload))
+    out = json.loads(r.stdout)
+    assert out.get("decision") == "ask", f"Expected ask for destructive root rm, got {out}"
     print("  -> PASS")
 
 
@@ -134,12 +144,12 @@ def test_stop_hook(comp_dir: pathlib.Path, non_kaggle_dir: pathlib.Path) -> None
     print("[TEST 2] Stop Hook (Graduation Gate enforcement & safety valves)...")
     stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
 
-    # Non-Kaggle session -> allow immediately
+    # Non-Kaggle session -> allow stop immediately with explicit decision="stop"
     r = run(stop, stdin_text=json.dumps({
         "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
         "cwd": str(non_kaggle_dir), "workspacePaths": [str(non_kaggle_dir)],
     }))
-    assert json.loads(r.stdout) == {}, f"Expected allow on non-Kaggle dir, got {r.stdout}"
+    assert json.loads(r.stdout).get("decision") == "stop", f"Expected decision=stop on non-Kaggle dir, got {r.stdout}"
 
     # Active ungraduated Kaggle loop -> MUST block stop with decision=continue
     r = run(stop, stdin_text=json.dumps({
@@ -149,12 +159,12 @@ def test_stop_hook(comp_dir: pathlib.Path, non_kaggle_dir: pathlib.Path) -> None
     out = json.loads(r.stdout)
     assert out.get("decision") == "continue", f"Expected continue before graduation, got {out}"
 
-    # USER_CANCELED -> MUST allow stop immediately
+    # USER_CANCELED -> MUST allow stop immediately with decision="stop"
     r = run(stop, stdin_text=json.dumps({
         "executionNum": 0, "terminationReason": "USER_CANCELED",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
-    assert json.loads(r.stdout) == {}, f"Expected allow on USER_CANCELED, got {r.stdout}"
+    assert json.loads(r.stdout).get("decision") == "stop", f"Expected decision=stop on USER_CANCELED, got {r.stdout}"
     print("  -> PASS")
 
 
@@ -493,7 +503,7 @@ def test_full_pipeline_and_gates(comp_dir: pathlib.Path, tmp_root: pathlib.Path)
         "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
-    assert json.loads(r.stdout) == {}, f"Stop hook should now allow stop cleanly, got {r.stdout}"
+    assert json.loads(r.stdout).get("decision") == "stop", f"Stop hook should now allow stop cleanly, got {r.stdout}"
 
     # Gated submit_kaggle.sh dry-run MUST succeed on GRADUATION_PASS
     r = run([
@@ -726,7 +736,7 @@ def test_lockbox_overfit_and_honest_stop(tmp_root: pathlib.Path) -> None:
         "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
-    assert json.loads(r_st.stdout) == {}, f"Honest stop with rendered report should unlock Stop Hook: {r_st.stdout}"
+    assert json.loads(r_st.stdout).get("decision") == "stop", f"Honest stop with rendered report should unlock Stop Hook: {r_st.stdout}"
     print("  -> PASS")
 
 

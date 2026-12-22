@@ -62,11 +62,11 @@ def main() -> int:
     try:
         raw = sys.stdin.read()
         if not raw.strip():
-            emit({})
+            emit({"decision": "stop"})
             return 0
         payload = json.loads(raw)
     except Exception:
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     termination_reason = str(payload.get("terminationReason") or "")
@@ -76,27 +76,27 @@ def main() -> int:
 
     # Never trap manual user cancels, errors, or hard runtime limits
     if termination_reason and termination_reason != "NO_TOOL_CALL":
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     if execution_num >= MAX_FORCED_STOP_CONTINUATIONS:
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     comp_dir = find_active_comp_dir(cwd, workspace_paths)
     if comp_dir is None:
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     state_file = comp_dir / "state" / "loop_state.json"
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
     except Exception:
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     if not state.get("loop_active", False):
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     # Check if graduation passed AND report rendered
@@ -105,11 +105,11 @@ def main() -> int:
     report_rendered = bool(state.get("report_rendered_for_latest_state", False))
 
     if grad_status == "GRADUATION_PASS" and report_rendered:
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     if breaker_status != "NONE" and report_rendered:
-        emit({})
+        emit({"decision": "stop"})
         return 0
 
     missing = state.get("graduation_missing_checks") or []
