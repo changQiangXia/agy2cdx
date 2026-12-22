@@ -56,6 +56,7 @@ ALLOWED_LEDGER_SCRIPTS = (
     "check_graduation.py",
     "render_report.py",
     "lockbox_split.py",
+    "runtime_budget_check.py",
     "init_competition.sh",
     "submit_kaggle.sh",
     "promote_trick.py",

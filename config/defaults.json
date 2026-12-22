@@ -32,6 +32,23 @@
     "suspicious_jump_rel_threshold": 0.02,
     "suspicious_jump_history_mult": 3.0
   },
+  "surgical": {
+    "change_eps": 1e-6,
+    "max_modification_rate": 0.05,
+    "min_surgical_precision": 0.70,
+    "min_test_oof_mod_ratio": 0.40,
+    "max_test_oof_mod_ratio": 2.50,
+    "min_modified_rows_for_precision": 5
+  },
+  "runtime_budget": {
+    "kaggle_timeout_limit_sec": 32400,
+    "safety_margin_ratio": 0.70,
+    "hard_fail_ratio": 0.85,
+    "default_hardware_speed_ratio": 2.0,
+    "default_fixed_overhead_sec": 300,
+    "enforce_for_code_competition": true,
+    "enforce_for_classic_csv": false
+  },
   "compute_routing": {
     "prefer_colab_for_oof_reconstruction": true,
     "prefer_colab_default_gpu": "L4",

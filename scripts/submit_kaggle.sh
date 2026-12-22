@@ -60,6 +60,16 @@ if not force_flag:
     if state.get("best_exp_id") and state.get("best_exp_id") != exp_id:
         print(f"ERROR: Requested exp_id={exp_id} does not match verified best_exp_id={state.get('best_exp_id')}.", file=sys.stderr)
         sys.exit(2)
+    rb_path = comp_dir / "experiments" / exp_id / "runtime_budget_report.json"
+    comp_mode = cfg.get("competition_mode", "classic_csv")
+    if comp_mode == "code_notebook" and not rb_path.exists():
+        print("ERROR: Code competition submission blocked — missing runtime_budget_report.json (run scripts/runtime_budget_check.py first).", file=sys.stderr)
+        sys.exit(2)
+    if rb_path.exists():
+        rb = json.loads(rb_path.read_text(encoding="utf-8"))
+        if not rb.get("passed", False):
+            print(f"ERROR: Submission blocked due to timeout risk (runtime_budget status={rb.get('status')}).", file=sys.stderr)
+            sys.exit(2)
 
 print(json.dumps({
     "slug": cfg["competition_slug"],

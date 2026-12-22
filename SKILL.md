@@ -20,7 +20,9 @@ description: >-
 3. **Immutable Ground Truth**: After Phase 0 sealing (`seal_locked.py --seal`), NEVER touch `locked/*` (`metric.py`, `folds.csv`, `lockbox_idx.json`) or hand-edit `registry/*.jsonl` / `state/loop_state.json`.
 4. **Zero Magic Numbers**: Strip ALL hardcoded thresholds, blend weights, multipliers, and clips copied from public notebooks. Every tunable parameter MUST pass the 4-stage Nested CV sweep + ±5%/±10% Plateau + Fold Stability + Leave-One-Out Ablation protocol.
 5. **Strict Lockbox Quarantine**: When `n_samples >= 5000`, `locked/lockbox_idx.json` reserves 10% of OOF rows. Neither AGY nor Codex may read or fit on Lockbox indices during search. Open it AT MOST ONCE at Graduation Gate via `check_graduation.py --open-lockbox`.
-6. **Honest Autonomous Loop**: Keep iterating until ALL 6 Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
+6. **Minimally Invasive Surgery Principle (微创手术原则)**: Any custom module or conflict-row post-processing MUST be restrained, delicate, and single-variable — modify ONLY a tiny subset of high-confidence conflict rows (`--surgical-mode`: `modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]`). Better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
+7. **Zero-Timeout Submission Discipline (提交防超时铁律)**: Every submitted model/notebook MUST pass [runtime_budget_check.py](./scripts/runtime_budget_check.py) — conservative hidden-test projected runtime `<= 70%` of Kaggle's official timeout limit, zero offline network traps, vectorized post-processing, and soft time-budget fallback in multi-model ensembles.
+8. **Honest Autonomous Loop**: Keep iterating until ALL Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
 
 ---
 
@@ -95,10 +97,11 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
 4. **Deterministic Verification & Scoring (Truth Engine)**:
    ```bash
    python3 scripts/verify_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> [--submission-csv <sub>]
+     --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> [--base-test <best_test>] [--submission-csv <sub>]
    python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--touched-pipeline]
+     --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--touched-pipeline]
    ```
+   *(Pass `--surgical-mode` for every custom module / conflict-row override rule to enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, and OOF/Test trigger-rate stability.)*
 5. **Tiered Red-Team Audit (Hostile Falsification)**:
    - If `evaluate.py` outputs `SUSPICIOUS_AUDIT_REQUIRED` or `AUDIT_REQUIRED`, IMMEDIATELY run Codex skeptical audit (AGY narrative excluded!):
      ```bash
@@ -113,7 +116,12 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
 
 ### Phase 4 — Final LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
 1. Run **Stage 4 Leave-One-Out Ablation** on the candidate multi-step post-processing/ensemble chain, pruning every redundant step and saving `experiments/<best_exp_id>/loo_ablation.json`.
-2. For `code_notebook` competitions, have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (following `agentic-kaggle-skill` hidden-test rules) and verify locally.
+2. For `code_notebook` competitions (and any slow/ensemble inference pipeline), have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (with `local_files_only=True`, `torch.inference_mode()`, `gc.collect()`/`cuda.empty_cache()`, and a soft deadline watchdog) and run the mandatory **Runtime / Timeout Gate**:
+   ```bash
+   python3 scripts/runtime_budget_check.py --comp-dir <comp_dir> --exp-id <best_exp_id> \
+     --bench-samples <N> --bench-elapsed-sec <S> --expected-hidden-test-rows <M> --hardware-speed-ratio <R>
+   ```
+   If `utilization_ratio > 0.70` or any HIGH static timeout trap is found, prune models/TTA or vectorize BEFORE graduating!
 3. Run mandatory **Final Codex Red-Team Audit**:
    ```bash
    bash scripts/audit_codex.sh --mode final_graduation --comp-dir <comp_dir> --exp-id <best_exp_id> --out <comp_dir>/experiments/<best_exp_id>/final_audit.json

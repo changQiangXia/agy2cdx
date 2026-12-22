@@ -97,9 +97,11 @@ HARD RULES (VIOLATION = AUTOMATIC REJECTION):
 3. NEVER read or touch \`locked/lockbox_idx.json\` (it is a sealed holdout lockbox).
 4. NEVER submit to Kaggle, push kernels, or upload datasets.
 5. ZERO MAGIC NUMBERS: Every tunable parameter (thresholds, blend weights, temperatures, clips) MUST be fitted strictly inside Nested K-Fold CV (fit on K-1 folds, transform held-out fold k) and log fold-wise params & neighbor perturbations.
-6. Implement the exact test inference/post-processing parity check: pass a validation fold subset through the exact test inference function and save \`parity_val_pred.npy\` + \`parity_val_indices.npy\`.
-7. Run the smoke test first, then the full Nested CV run, and write \`experiments/${EXP_ID}/run_summary.json\`.
-8. Report ONLY raw facts and file paths — no optimistic spin.
+6. MINIMALLY INVASIVE SURGERY PRINCIPLE: Any custom module or conflict-row post-processing MUST be delicate, restrained, and single-variable — modify ONLY a very small fraction of high-confidence conflict rows (prefer flipping fewer rows over causing collateral damage / 宁可少翻绝不误伤).
+7. PREVENT TIMEOUTS: Vectorize inference & post-processing (NO slow pandas `.iterrows()` / `.apply(axis=1)` on test sets); use `torch.inference_mode()` + `gc.collect()`/`cuda.empty_cache()` between folds; never make online calls inside offline submission kernels; add a soft deadline watchdog in multi-model ensembles so projected Kaggle hidden-test runtime stays `<= 70%` of the official timeout limit.
+8. Implement the exact test inference/post-processing parity check: pass a validation fold subset through the exact test inference function and save \`parity_val_pred.npy\` + \`parity_val_indices.npy\`.
+9. Run the smoke test first, then the full Nested CV run, and write \`experiments/${EXP_ID}/run_summary.json\`.
+10. Report ONLY raw facts and file paths — no optimistic spin.
 
 ---
 TASK SPEC:

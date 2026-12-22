@@ -42,6 +42,8 @@
               "METRIC_MISMATCH",
               "LOCKBOX_CONTAMINATION",
               "SUBMISSION_FORMAT_BUG",
+              "EXCESSIVE_COLLATERAL_DAMAGE",
+              "TIMEOUT_OR_OOM_RISK",
               "OTHER"
             ]
           },

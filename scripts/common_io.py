@@ -240,3 +240,82 @@ def distribution_summary(arr: np.ndarray) -> Dict[str, float]:
         "p95": float(np.quantile(a, 0.95)),
         "max": float(np.max(a)),
     }
+
+
+def surgical_diagnostics(
+    y_true: np.ndarray,
+    base_oof: np.ndarray,
+    cand_oof: np.ndarray,
+    base_test: Optional[np.ndarray] = None,
+    cand_test: Optional[np.ndarray] = None,
+    change_eps: float = 1e-6,
+    sample_loss_fn: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None,
+) -> Dict[str, Any]:
+    """Measure Minimally Invasive Surgery restraint & collateral damage.
+
+    Computes modification_rate, helped vs hurt counts, surgical_precision
+    (`n_helped / (n_helped + n_hurt)`), collateral_damage_rate, shift magnitude,
+    and OOF-vs-Test modification rate consistency.
+    """
+    y = np.asarray(y_true, dtype=np.float64).reshape(-1)
+    b = np.asarray(base_oof, dtype=np.float64).reshape(-1)
+    c = np.asarray(cand_oof, dtype=np.float64).reshape(-1)
+
+    diff = np.abs(c - b)
+    mod_mask = diff > change_eps
+    n_total = int(len(y))
+    n_modified = int(np.sum(mod_mask))
+    mod_rate = float(n_modified / max(1, n_total))
+
+    if sample_loss_fn is not None:
+        base_err = np.asarray(sample_loss_fn(y, b), dtype=np.float64).reshape(-1)
+        cand_err = np.asarray(sample_loss_fn(y, c), dtype=np.float64).reshape(-1)
+    else:
+        base_err = np.abs(y - b)
+        cand_err = np.abs(y - c)
+
+    err_delta = cand_err - base_err  # negative means candidate helped (lower error)
+    n_helped = int(np.sum(mod_mask & (err_delta < -1e-12)))
+    n_hurt = int(np.sum(mod_mask & (err_delta > 1e-12)))
+    n_neutral = int(n_modified - n_helped - n_hurt)
+    n_decisive = n_helped + n_hurt
+
+    surgical_precision = (float(n_helped) / float(n_decisive)) if n_decisive > 0 else None
+    collateral_damage_rate = (float(n_hurt) / float(n_decisive)) if n_decisive > 0 else None
+    win_loss_ratio = (float(n_helped) / float(max(1, n_hurt))) if n_decisive > 0 else None
+
+    if float(np.std(b)) > 1e-12 and float(np.std(c)) > 1e-12:
+        corr = float(np.corrcoef(b, c)[0, 1])
+    else:
+        corr = 1.0 if n_modified == 0 else 0.0
+
+    out: Dict[str, Any] = {
+        "change_eps": change_eps,
+        "n_total": n_total,
+        "n_modified": n_modified,
+        "modification_rate": round(mod_rate, 6),
+        "n_helped": n_helped,
+        "n_hurt": n_hurt,
+        "n_neutral": n_neutral,
+        "surgical_precision": round(surgical_precision, 6) if surgical_precision is not None else None,
+        "collateral_damage_rate": round(collateral_damage_rate, 6) if collateral_damage_rate is not None else None,
+        "win_loss_ratio": round(win_loss_ratio, 4) if win_loss_ratio is not None else None,
+        "mean_abs_shift": float(np.mean(diff)),
+        "p99_abs_shift": float(np.quantile(diff, 0.99)),
+        "max_abs_shift": float(np.max(diff)),
+        "pearson_corr_with_base": round(corr, 6),
+    }
+
+    if base_test is not None and cand_test is not None:
+        bt = np.asarray(base_test, dtype=np.float64).reshape(-1)
+        ct = np.asarray(cand_test, dtype=np.float64).reshape(-1)
+        if len(bt) == len(ct) and len(bt) > 0:
+            test_mod_mask = np.abs(ct - bt) > change_eps
+            test_mod_rate = float(np.sum(test_mod_mask) / len(bt))
+            out["test_n_modified"] = int(np.sum(test_mod_mask))
+            out["test_modification_rate"] = round(test_mod_rate, 6)
+            if mod_rate > 1e-9:
+                out["test_oof_mod_rate_ratio"] = round(test_mod_rate / mod_rate, 4)
+            else:
+                out["test_oof_mod_rate_ratio"] = 1.0 if test_mod_rate <= 1e-9 else float("inf")
+    return out

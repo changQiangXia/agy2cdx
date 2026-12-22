@@ -84,6 +84,8 @@ def promote_audited(comp_dir: pathlib.Path, exp_id: str, audit_json_path: pathli
     state["best_exp_id"] = exp_id
     state["best_cv"] = eval_rep["overall_cv"]
     state["best_oof_path"] = eval_rep["oof_path"]
+    if eval_rep.get("test_path"):
+        state["best_test_path"] = eval_rep["test_path"]
     state["consecutive_no_gain"] = 0
     state["report_rendered_for_latest_state"] = False
     cio.save_json(state_path, state)
@@ -111,6 +113,7 @@ def main() -> int:
     parser.add_argument("--is-anchor", action="store_true")
     parser.add_argument("--has-tunable-params", action="store_true")
     parser.add_argument("--touched-pipeline", action="store_true")
+    parser.add_argument("--surgical-mode", action="store_true", help="Enforce Minimally Invasive Surgery gates (mod_rate <= 5%%, precision >= 70%%, test/oof mod ratio consistent)")
     parser.add_argument("--promote-audited", action="store_true")
     parser.add_argument("--audit-json", default="")
     args = parser.parse_args()
@@ -197,9 +200,11 @@ def main() -> int:
         state["anchor_exp_id"] = args.exp_id
         state["anchor_cv"] = overall_cv
         state["anchor_oof_path"] = str(oof_path)
+        state["anchor_test_path"] = verify_rep.get("test_path")
         state["best_exp_id"] = args.exp_id
         state["best_cv"] = overall_cv
         state["best_oof_path"] = str(oof_path)
+        state["best_test_path"] = verify_rep.get("test_path")
         state["phase"] = "PHASE_2_AUTONOMOUS_LOOP"
         state["report_rendered_for_latest_state"] = False
         cio.save_json(state_path, state)
@@ -261,6 +266,50 @@ def main() -> int:
                 "max_fold_param_cv": sw.get("max_fold_param_cv"),
             }
 
+    # Minimally Invasive Surgery diagnostics (ALWAYS recorded; hard-gated when --surgical-mode is set)
+    surg_cfg = cfg.get("surgical", {})
+    cand_test_path_str = verify_rep.get("test_path")
+    best_test_path_str = state.get("best_test_path")
+    cand_test_arr = cio.load_array(pathlib.Path(cand_test_path_str)) if cand_test_path_str and pathlib.Path(cand_test_path_str).exists() else None
+    best_test_arr = cio.load_array(pathlib.Path(best_test_path_str)) if best_test_path_str and pathlib.Path(best_test_path_str).exists() else None
+    sample_loss_fn = getattr(metric_mod, "sample_loss", None)
+
+    surgical_info = cio.surgical_diagnostics(
+        y_true=y_s,
+        base_oof=best_oof[search_idx],
+        cand_oof=p_s,
+        base_test=best_test_arr,
+        cand_test=cand_test_arr,
+        change_eps=float(surg_cfg.get("change_eps", 1e-6)),
+        sample_loss_fn=sample_loss_fn,
+    )
+    surgical_info["surgical_mode_enforced"] = bool(args.surgical_mode)
+    surgical_failures: List[str] = []
+    if args.surgical_mode:
+        max_mod = float(surg_cfg.get("max_modification_rate", 0.05))
+        min_prec = float(surg_cfg.get("min_surgical_precision", 0.70))
+        min_ratio = float(surg_cfg.get("min_test_oof_mod_ratio", 0.40))
+        max_ratio = float(surg_cfg.get("max_test_oof_mod_ratio", 2.50))
+        min_mod_rows = int(surg_cfg.get("min_modified_rows_for_precision", 5))
+
+        if surgical_info["modification_rate"] > max_mod:
+            surgical_failures.append(
+                f"SURGICAL_TOO_BROAD: modification_rate={surgical_info['modification_rate']:.4f} > max_modification_rate={max_mod}"
+            )
+        if surgical_info["n_modified"] >= min_mod_rows:
+            prec = surgical_info.get("surgical_precision")
+            if prec is None or prec < min_prec:
+                surgical_failures.append(
+                    f"SURGICAL_COLLATERAL_DAMAGE: precision={prec} < {min_prec} (helped={surgical_info['n_helped']}, hurt={surgical_info['n_hurt']})"
+                )
+        t_ratio = surgical_info.get("test_oof_mod_rate_ratio")
+        if t_ratio is not None and (t_ratio < min_ratio or t_ratio > max_ratio):
+            surgical_failures.append(
+                f"SURGICAL_TEST_RATE_SHIFT: test_oof_mod_rate_ratio={t_ratio} outside [{min_ratio}, {max_ratio}]"
+            )
+    surgical_info["passed"] = len(surgical_failures) == 0
+    surgical_info["failures"] = surgical_failures
+
     # Suspicious Jump Circuit Breaker
     rel_thr = float(sanity_cfg.get("suspicious_jump_rel_threshold", 0.02))
     hist_mult = float(sanity_cfg.get("suspicious_jump_history_mult", 3.0))
@@ -291,6 +340,8 @@ def main() -> int:
         reject_reasons.append(f"bootstrap_ci_low ({bootstrap['ci_low']:.6g}) <= 0 (n_looks={n_looks})")
     if not plateau_info["passed"]:
         reject_reasons.append(f"plateau_failed ({plateau_info})")
+    if surgical_failures:
+        reject_reasons.extend(surgical_failures)
 
     if reject_reasons:
         verdict = "REJECT"
@@ -324,10 +375,12 @@ def main() -> int:
         "delta_vs_anchor": delta_vs_anchor,
         "bootstrap": bootstrap,
         "plateau": plateau_info,
+        "surgical": surgical_info,
         "suspicious_jump": suspicious_jump,
         "suspicious_reasons": suspicious_reasons,
         "reject_reasons": reject_reasons,
         "oof_path": str(oof_path),
+        "test_path": cand_test_path_str,
         "oof_sha256": cio.sha256_file(oof_path),
         "verdict": verdict,
     }
@@ -340,6 +393,8 @@ def main() -> int:
         state["best_exp_id"] = args.exp_id
         state["best_cv"] = overall_cv
         state["best_oof_path"] = str(oof_path)
+        if cand_test_path_str:
+            state["best_test_path"] = cand_test_path_str
         state["consecutive_no_gain"] = 0
     elif verdict == "REJECT":
         state["consecutive_no_gain"] = int(state.get("consecutive_no_gain", 0)) + 1

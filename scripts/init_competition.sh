@@ -137,7 +137,7 @@ if not state_path.exists():
             "sanity_and_parity_verified",
             "final_redteam_audit_passed",
             "lockbox_and_cv_lb_aligned",
-        ],
+        ] + (["runtime_budget_verified"] if mode == "code_notebook" else []),
         "circuit_breaker_status": "NONE",
         "report_rendered_for_latest_state": False,
     }

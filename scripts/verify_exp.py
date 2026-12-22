@@ -96,6 +96,7 @@ def main() -> int:
     parser.add_argument("--parity-idx", default="")
     parser.add_argument("--submission-csv", default="")
     parser.add_argument("--skip-parity-for-anchor", action="store_true")
+    parser.add_argument("--base-test", default="", help="Optional baseline test_pred.npy to verify test_modification_rate consistency")
     args = parser.parse_args()
 
     comp_dir = pathlib.Path(args.comp_dir).resolve()
@@ -215,6 +216,21 @@ def main() -> int:
         checks["submission_csv"] = sub_res
         if not sub_res.get("ok", False):
             errors.extend(sub_res.get("errors", ["Submission CSV check failed"]))
+
+    # 8. Optional Test-vs-Base Modification Rate Check (detects silent over-triggering on test)
+    if args.base_test and len(test_pred) > 0:
+        bt_path = pathlib.Path(args.base_test).resolve()
+        if bt_path.exists():
+            bt = cio.load_array(bt_path)
+            if len(bt) == len(test_pred):
+                eps = float(cfg.get("surgical", {}).get("change_eps", 1e-6))
+                t_mod = int(np.sum(np.abs(test_pred - bt) > eps))
+                checks["test_modification"] = {
+                    "ok": True,
+                    "n_modified": t_mod,
+                    "n_total": int(len(test_pred)),
+                    "test_modification_rate": round(t_mod / float(len(test_pred)), 6),
+                }
 
     status = "PASS" if len(errors) == 0 else "FAIL"
     report = {

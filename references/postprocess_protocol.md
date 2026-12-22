@@ -35,7 +35,28 @@ When combining multiple `TIER_A` backbones cached in `backbones/`:
 3. Prefer low-DOF constrained combinations first (non-negative simplex weights summing to 1, rank average, log-odds / logit blending, ridge with L2 regularization fitted inside Nested CV) before complex stackers.
 4. Apply post-processing AFTER ensembling (or verify order via LOO ablation) so individual models aren't distorted before blending.
 
-## 5. Single-Use 10% OOF Lockbox (`N >= 5000`)
+## 5. Minimally Invasive Surgery Rule (微创手术原则：宁可少翻绝不误伤)
+When adding custom post-processing modules, conflict-resolution overrides, or rule-based adjustments on top of a strong verified public backbone:
+1. **Target ONLY High-Confidence Conflict Rows**: Never apply aggressive global overrides to low-confidence regions where the backbone is already strong.
+2. **Enforce `--surgical-mode` in `evaluate.py`**:
+   - **`modification_rate <= 5%`** (configurable per competition — tighter `1%–2%` is even better!): keep interventions surgical and minimal.
+   - **`surgical_precision = n_helped / (n_helped + n_hurt) >= 70%`** (`collateral_damage_rate <= 30%`): prefer flipping fewer rows with 85% precision over flipping 10× more rows at 53% precision!
+   - **`test_oof_mod_rate_ratio in [0.40, 2.50]`**: if a surgical rule fires on 1.5% of OOF rows, it MUST fire on a comparable share of Test rows (a 10× spike on Test signals a distribution/pipeline bug!).
+3. **Single-Variable Restraint**: Never bundle 3 conflict rules into one experiment. Validate each surgical rule individually, then run Stage 4 LOO ablation.
+
+## 6. Submission Timeout Prevention Gate (`scripts/runtime_budget_check.py`)
+Never lose a medal to a Kaggle Notebook Timeout on hidden private test data!
+1. **Conservative Hidden-Test Projection**:
+   $$\text{projected\_sec} = \text{fixed\_overhead\_sec} + \frac{\text{bench\_elapsed\_sec}}{\text{bench\_samples}} \times \text{expected\_hidden\_test\_rows} \times \text{hardware\_speed\_ratio}$$
+   - Must stay **`<= 70%`** of `kaggle_timeout_limit_sec` (leaving 30% headroom for Kaggle GPU/IO jitter and hidden test growth).
+   - Account for hardware slowdown (`hardware_speed_ratio`: e.g. `2.0x` when local AutoDL/Colab L4/A100 is faster than Kaggle T4/P100!).
+2. **Mandatory Timeout & OOM Coding Discipline**:
+   - **Vectorize post-processing** (NumPy / Polars / vectorized Pandas — NEVER `.iterrows()` or `.apply(axis=1)` on test DataFrames!).
+   - **Offline-safe loading**: `local_files_only=True` and `/kaggle/input/...` paths; zero `pip install` or online URL fetches inside `submission_kernel/`.
+   - **Memory hygiene**: Wrap PyTorch inference in `torch.inference_mode()` (or `torch.no_grad()`), delete models & call `gc.collect(); torch.cuda.empty_cache()` between sequential models/folds.
+   - **Soft Deadline Watchdog**: In multi-model ensembles, record `t_start = time.monotonic()` and check remaining budget before starting each secondary backbone/TTA pass; gracefully fall back to the completed primary backbone predictions if remaining time drops below a safe margin so a valid `submission.csv` is ALWAYS written!
+
+## 7. Single-Use 10% OOF Lockbox (`N >= 5000`)
 - Never inspect Lockbox scores during iteration.
-- Only after Graduation Checks 1–5 are ALL green (including Codex `final_graduation` `AUDIT_PASS`), run `check_graduation.py --open-lockbox` ONCE.
+- Only after Graduation Checks 1–5 & `runtime_budget_verified` are ALL green (including Codex `final_graduation` `AUDIT_PASS`), run `check_graduation.py --open-lockbox` ONCE.
 - If Lockbox delta vs Anchor is `<= 0`, the loop overfit during search (`LOCKBOX_OVERFIT_REJECTED`). Accept the rejection honestly!

@@ -43,6 +43,8 @@ def main() -> int:
     parser.add_argument("--loo-json", default="")
     parser.add_argument("--single-step", action="store_true", help="Allow skipping LOO when candidate is a single atomic step")
     parser.add_argument("--final-audit-json", default="")
+    parser.add_argument("--runtime-report-json", default="", help="Optional path to runtime_budget_report.json")
+    parser.add_argument("--require-runtime-budget", action="store_true", help="Force runtime timeout gate even in classic_csv mode")
     parser.add_argument("--open-lockbox", action="store_true")
     parser.add_argument("--evaluate-breaker", action="store_true")
     parser.add_argument("--record-pivot", action="store_true")
@@ -207,6 +209,42 @@ def main() -> int:
     if not c5_ok:
         missing.append("final_redteam_audit_passed")
 
+    # Check 7 (evaluated before Lockbox open!): Runtime / Timeout Budget Gate
+    rb_cfg = cfg.get("runtime_budget", {})
+    comp_mode = cfg.get("competition_mode", "classic_csv")
+    rb_path = None
+    if args.runtime_report_json:
+        rb_path = pathlib.Path(args.runtime_report_json).resolve()
+    elif best_id and (comp_dir / "experiments" / best_id / "runtime_budget_report.json").exists():
+        rb_path = (comp_dir / "experiments" / best_id / "runtime_budget_report.json").resolve()
+
+    rb_required = bool(
+        args.require_runtime_budget
+        or (comp_mode == "code_notebook" and rb_cfg.get("enforce_for_code_competition", True))
+        or (comp_mode != "code_notebook" and rb_cfg.get("enforce_for_classic_csv", False))
+        or (rb_path is not None and rb_path.exists())
+    )
+    if not rb_required:
+        c7_ok = True
+        rb_summary: Dict[str, Any] = {"required": False, "note": "classic_csv mode without runtime report; optional."}
+    elif rb_path is None or not rb_path.exists():
+        c7_ok = False
+        rb_summary = {"required": True, "error": "MISSING_RUNTIME_BUDGET_REPORT: run scripts/runtime_budget_check.py"}
+    else:
+        rb_data = cio.load_json(rb_path)
+        c7_ok = bool(rb_data.get("passed", False) and rb_data.get("status") == "PASS")
+        rb_summary = {
+            "required": True,
+            "status": rb_data.get("status"),
+            "utilization_ratio": (rb_data.get("projection") or {}).get("utilization_ratio"),
+            "projected_total_min": (rb_data.get("projection") or {}).get("projected_total_min"),
+            "high_traps": (rb_data.get("static_scan") or {}).get("high_traps", []),
+            "path": str(rb_path),
+        }
+    checks["runtime_budget_verified"] = {"ok": c7_ok, "details": rb_summary}
+    if not c7_ok:
+        missing.append("runtime_budget_verified")
+
     # Check 6: CV-LB alignment & Single-Use 10% Lockbox Verification
     cv_broken = bool(state.get("cv_broken", False))
     y_true, folds, _ = cio.load_folds(comp_dir, cfg)
@@ -229,10 +267,10 @@ def main() -> int:
             lb_ok = bool(state.get("lockbox_passed"))
             lb_info["cached_result"] = state.get("lockbox_result")
         elif args.open_lockbox:
-            # Guard: only open lockbox once checks 1-5 are green!
-            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok):
+            # Guard: only open lockbox once checks 1-5 and runtime budget are green!
+            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok and c7_ok):
                 lb_ok = False
-                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5 must ALL pass before opening the 10% Lockbox."
+                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5 & runtime_budget_verified must ALL pass before opening the 10% Lockbox."
             else:
                 opens_used = int(state.get("lockbox_opens_used", 0))
                 max_opens = int(lockbox.get("max_opens", val_cfg.get("lockbox_max_opens", 1)))

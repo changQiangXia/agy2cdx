@@ -4,12 +4,16 @@
 - **competition_slug**: `<slug>`
 - **competition_dir**: `<abs_path_to_comp_dir>`
 - **phase**: `Phase 2 - Post-Processing / Ensembling`
-- **mode**: `postprocess | ensemble | oof_reconstruct | lightweight_repro | code_notebook_pack`
+- **mode**: `surgical_override | postprocess | ensemble | oof_reconstruct | lightweight_repro | code_notebook_pack`
 - **source_reference**: `<climb case_id / tricks_vault id / audited Tier B kernel ref / error analysis finding>`
 
-## 1. Single Falsifiable Hypothesis
+## 1. Single Falsifiable Hypothesis (Minimally Invasive Surgery Principle)
 - **What changes (EXACTLY ONE variable)**:
 - **Why it should improve the official metric** (mechanism, not guesswork):
+- **Surgical restraint & scope**:
+  - If adding a custom module or conflict-row post-processing (`surgical_override`): target ONLY high-confidence conflict rows (`modification_rate <= 5%`, `surgical_precision >= 70%` — better to flip fewer than cause collateral damage).
+- **Runtime / Timeout safety**:
+  - Keep inference/post-processing vectorized (NO slow Python row loops like `iterrows()`/`.apply(axis=1)` on test set); projected Kaggle hidden-test runtime MUST stay `<= 70%` of official timeout limit.
 - **Expected Nested OOF CV direction & minimum meaningful gain**:
 - **Failure / Reject criterion**:
 

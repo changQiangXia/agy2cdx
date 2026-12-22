@@ -723,6 +723,188 @@ def test_lockbox_overfit_and_honest_stop(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_minimally_invasive_surgery_gate(tmp_root: pathlib.Path) -> None:
+    print("[TEST 9] Minimally Invasive Surgery Gate (reject collateral damage/broad edits; accept precise conflict fix)...")
+    comp_dir = tmp_root / "surgical_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "surgical-demo", "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv", "--metric", "rmse", "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(2026)
+    n_train, n_test, n_folds = 2000, 1000, 5
+    y_true = rng.normal(10.0, 2.0, size=n_train)
+    folds = np.arange(n_train) % n_folds
+
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n_train):
+            w.writerow([i, f"{y_true[i]:.8f}", int(folds[i])])
+
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    anchor_oof = y_true + rng.normal(0.0, 0.5, size=n_train)
+    # Inject ~43 clear high-confidence outlier conflict rows evenly across all 5 folds (~2.15% of rows; 47 coprime to 5)
+    conflict_idx = np.arange(0, n_train, 47)
+    anchor_oof[conflict_idx] = y_true[conflict_idx] + 4.0
+    anchor_test = rng.normal(10.0, 2.1, size=n_test)
+
+    e0 = comp_dir / "experiments" / "exp_000_anchor"
+    e0.mkdir(parents=True, exist_ok=True)
+    np.save(e0 / "oof_pred.npy", anchor_oof)
+    np.save(e0 / "test_pred.npy", anchor_test)
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--test", str(e0 / "test_pred.npy"), "--skip-parity-for-anchor",
+    ]).returncode == 0
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--is-anchor",
+    ]).returncode == 0
+
+    p_idx = np.where(folds == 0)[0]
+
+    # Case A: Aggressive broad edit touching 25% of rows with heavy collateral damage -> MUST BE REJECTED!
+    broad_oof = anchor_oof.copy()
+    broad_oof[conflict_idx] = y_true[conflict_idx] + 0.1  # helps 40 rows
+    collateral_idx = np.arange(1, 500)  # hurts ~25% of rows slightly!
+    broad_oof[collateral_idx] += 0.05
+    broad_test = anchor_test.copy()
+    broad_test[:250] += 0.05
+
+    e1 = comp_dir / "experiments" / "exp_001_aggressive_collateral"
+    e1.mkdir(parents=True, exist_ok=True)
+    np.save(e1 / "oof_pred.npy", broad_oof)
+    np.save(e1 / "test_pred.npy", broad_test)
+    np.save(e1 / "parity_val_indices.npy", p_idx)
+    np.save(e1 / "parity_val_pred.npy", broad_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_aggressive_collateral",
+        "--oof", str(e1 / "oof_pred.npy"), "--test", str(e1 / "test_pred.npy"),
+        "--parity-pred", str(e1 / "parity_val_pred.npy"), "--parity-idx", str(e1 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r_bad = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_aggressive_collateral",
+        "--oof", str(e1 / "oof_pred.npy"), "--surgical-mode",
+        "--hypothesis", "Aggressive broad override with collateral damage",
+    ])
+    assert r_bad.returncode == 0, r_bad.stderr
+    ev_bad = json.loads(r_bad.stdout)
+    assert ev_bad["verdict"] == "REJECT", f"Aggressive collateral edit must be REJECTED: {ev_bad}"
+    assert any("SURGICAL_TOO_BROAD" in msg for msg in ev_bad["reject_reasons"])
+
+    # Case B: Delicate surgical fix touching ONLY the 40 conflict rows (2%) with ~95%+ precision & matching 2% test mod rate!
+    surg_oof = anchor_oof.copy()
+    surg_oof[conflict_idx] = y_true[conflict_idx] + 0.5  # reduces big error cleanly on 40 rows (2.0% mod rate)
+    surg_test = anchor_test.copy()
+    surg_test[:20] += 0.3  # 2.0% test mod rate -> ratio = 1.0!
+
+    e2 = comp_dir / "experiments" / "exp_002_delicate_surgery"
+    e2.mkdir(parents=True, exist_ok=True)
+    np.save(e2 / "oof_pred.npy", surg_oof)
+    np.save(e2 / "test_pred.npy", surg_test)
+    np.save(e2 / "parity_val_indices.npy", p_idx)
+    np.save(e2 / "parity_val_pred.npy", surg_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_delicate_surgery",
+        "--oof", str(e2 / "oof_pred.npy"), "--test", str(e2 / "test_pred.npy"),
+        "--base-test", str(e0 / "test_pred.npy"),
+        "--parity-pred", str(e2 / "parity_val_pred.npy"), "--parity-idx", str(e2 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r_good = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_delicate_surgery",
+        "--oof", str(e2 / "oof_pred.npy"), "--surgical-mode",
+        "--hypothesis", "Surgical high-confidence conflict fix (2% rows)",
+    ])
+    assert r_good.returncode == 0, r_good.stderr
+    ev_good = json.loads(r_good.stdout)
+    assert ev_good["surgical"]["passed"] is True, f"Delicate surgery should pass surgical checks: {ev_good['surgical']}"
+    assert ev_good["surgical"]["modification_rate"] <= 0.03
+    assert ev_good["surgical"]["surgical_precision"] >= 0.95
+    assert ev_good["verdict"] in ("VERIFIED_BEST", "SUSPICIOUS_AUDIT_REQUIRED"), f"Unexpected verdict: {ev_good}"
+    print("  -> PASS")
+
+
+def test_runtime_timeout_gate(tmp_root: pathlib.Path) -> None:
+    print("[TEST 10] Runtime Timeout Budget Gate & Static Offline/Slow-Loop Trap Detection...")
+    comp_dir = tmp_root / "code_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "code-timeout-demo", "--comp-dir", str(comp_dir),
+        "--mode", "code_notebook", "--metric", "rmse", "--higher-is-better", "false",
+    ]).returncode == 0
+
+    exp_dir = comp_dir / "experiments" / "exp_001_infer"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    kdir = comp_dir / "submission_kernel"
+    kdir.mkdir(parents=True, exist_ok=True)
+
+    # Case A: Hidden-test projection exceeds 70% safety margin -> MUST FAIL!
+    # 1000 samples took 200s -> 0.2s/sample -> 100k hidden rows * 2.0 hw_ratio = 40,000s > 32,400s (9h limit)!
+    r_slow = run([
+        sys.executable, str(SCRIPTS_DIR / "runtime_budget_check.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_infer",
+        "--bench-samples", "1000", "--bench-elapsed-sec", "200.0",
+        "--expected-hidden-test-rows", "100000", "--hardware-speed-ratio", "2.0",
+        "--timeout-limit-sec", "32400",
+    ])
+    assert r_slow.returncode != 0, "Slow projected runtime should fail timeout gate!"
+    out_slow = json.loads(r_slow.stdout)
+    assert out_slow["status"] == "FAIL_TIMEOUT_RISK"
+
+    # Case B: Fast runtime, BUT submission_kernel contains offline HF download trap -> MUST FAIL!
+    bad_kernel = kdir / "infer.py"
+    bad_kernel.write_text(
+        "from transformers import AutoModel\n"
+        "m = AutoModel.from_pretrained('microsoft/deberta-v3-large')\n",
+        encoding="utf-8",
+    )
+    r_trap = run([
+        sys.executable, str(SCRIPTS_DIR / "runtime_budget_check.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_infer",
+        "--bench-samples", "1000", "--bench-elapsed-sec", "5.0",
+        "--expected-hidden-test-rows", "50000", "--hardware-speed-ratio", "2.0",
+        "--timeout-limit-sec", "32400",
+    ])
+    assert r_trap.returncode != 0, "Online from_pretrained trap in code_notebook must fail!"
+    out_trap = json.loads(r_trap.stdout)
+    assert out_trap["status"] == "FAIL_STATIC_TIMEOUT_TRAP"
+    assert any(t["rule"] == "HF_ONLINE_FROM_PRETRAINED" for t in out_trap["static_scan"]["high_traps"])
+
+    # Case C: Clean offline vectorized kernel + fast runtime within 70% safety budget -> MUST PASS!
+    bad_kernel.write_text(
+        "import gc, time, torch\n"
+        "from transformers import AutoModel\n"
+        "m = AutoModel.from_pretrained('/kaggle/input/my-weights', local_files_only=True)\n"
+        "m.eval()\n"
+        "with torch.inference_mode():\n"
+        "    pass\n"
+        "gc.collect()\n",
+        encoding="utf-8",
+    )
+    r_ok = run([
+        sys.executable, str(SCRIPTS_DIR / "runtime_budget_check.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_infer",
+        "--bench-samples", "1000", "--bench-elapsed-sec", "5.0",
+        "--expected-hidden-test-rows", "50000", "--hardware-speed-ratio", "2.0",
+        "--timeout-limit-sec", "32400",
+    ])
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    out_ok = json.loads(r_ok.stdout)
+    assert out_ok["status"] == "PASS" and out_ok["passed"] is True
+    assert out_ok["projection"]["utilization_ratio"] < 0.10
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -744,8 +926,10 @@ def main() -> int:
         test_trick_promotion(comp_dir, tmp_root)
         test_guards_installer_and_preflight(tmp_root)
         test_lockbox_overfit_and_honest_stop(tmp_root)
+        test_minimally_invasive_surgery_gate(tmp_root)
+        test_runtime_timeout_gate(tmp_root)
 
-    print("\nALL 8 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 10 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

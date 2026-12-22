@@ -87,6 +87,7 @@ def main() -> int:
             be = cio.load_json(best_eval_p)
             boot = be.get("bootstrap") or {}
             plat = be.get("plateau") or {}
+            surg = be.get("surgical") or {}
             lines.extend([
                 f"## 2. Best Candidate Verification Details (`{best_id}`)",
                 "",
@@ -94,6 +95,7 @@ def main() -> int:
                 f"- **Per-Fold Scores**: `{be.get('fold_scores')}` (std=`{fmt(be.get('fold_std'))}`)",
                 f"- **Paired Bootstrap CI**: `[{fmt(boot.get('ci_low'))}, {fmt(boot.get('ci_high'))}]` (`n_looks={boot.get('n_looks')}`, `significant={boot.get('significant_gain')}`)",
                 f"- **Plateau Stability**: `passed={plat.get('passed')}`, `neighbor_pass_ratio={plat.get('neighbor_pass_ratio')}`, `max_fold_param_cv={plat.get('max_fold_param_cv')}`",
+                f"- **Surgical Restraint**: `mod_rate={surg.get('modification_rate', 'N/A')}`, `helped={surg.get('n_helped', 'N/A')}`, `hurt={surg.get('n_hurt', 'N/A')}`, `precision={surg.get('surgical_precision', 'N/A')}`, `collateral_dmg={surg.get('collateral_damage_rate', 'N/A')}`, `test/oof_mod_ratio={surg.get('test_oof_mod_rate_ratio', 'N/A')}`",
             ])
         if best_ver_p.exists():
             bv = cio.load_json(best_ver_p)
@@ -102,31 +104,45 @@ def main() -> int:
             lines.extend([
                 f"- **Sanity Status**: `{bv.get('status')}` | **Inference Parity Max Diff**: `{par.get('max_abs_diff', 'N/A')}` (ok=`{par.get('ok')}`)",
                 f"- **OOF vs Test KS Stat**: `{dist.get('ks_stat', 'N/A')}` (ok=`{dist.get('ok')}`) | **Warnings**: `{bv.get('warnings', [])}`",
-                "",
             ])
+        best_rb_p = comp_dir / "experiments" / best_id / "runtime_budget_report.json"
+        if best_rb_p.exists():
+            rb = cio.load_json(best_rb_p)
+            proj = rb.get("projection") or {}
+            lines.append(
+                f"- **Runtime / Timeout Safety**: `{rb.get('status')}` | **Projected Kaggle Runtime**: `{proj.get('projected_total_min', 'N/A')} min` / `{round(float(proj.get('kaggle_timeout_limit_sec', 0)) / 60.0, 1)} min` (`utilization={proj.get('utilization_ratio', 'N/A')}`, `high_traps={len((rb.get('static_scan') or {}).get('high_traps', []))}`)"
+            )
+        lines.append("")
 
     # Full unedited experiment ledger (never hide failed/rejected runs!)
     lines.extend([
         "## 3. Complete Unedited Experiment Ledger (Including All Rejections)",
         "",
-        "| # | Exp ID | Verdict | Nested OOF CV | Delta vs Best | Fold Wins | Boot CI Low | Plateau | Notes / Reject Reasons |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| # | Exp ID | Verdict | Nested OOF CV | Delta vs Best | Fold Wins | Boot CI Low | ModRate / Prec | Plateau | Notes / Reject Reasons |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ])
     exp_rows = [r for r in ledger if r.get("event") is None]
     for idx, r in enumerate(exp_rows, 1):
         boot = r.get("bootstrap") or {}
         plat = r.get("plateau") or {}
+        surg = r.get("surgical") or {}
         fw = f"{r.get('fold_wins')}/{r.get('n_folds')}" if r.get("fold_wins") is not None else "-"
+        if surg.get("modification_rate") is not None:
+            mr = f"{float(surg['modification_rate']) * 100:.1f}%"
+            pr = f"{float(surg['surgical_precision']) * 100:.0f}%" if surg.get("surgical_precision") is not None else "-"
+            surg_cell = f"{mr} / {pr}"
+        else:
+            surg_cell = "-"
         reasons = "; ".join(r.get("reject_reasons") or r.get("suspicious_reasons") or [])
         if not reasons:
             reasons = str(r.get("hypothesis") or "")[:60]
         lines.append(
             f"| {idx} | `{r.get('exp_id')}` | `{r.get('verdict')}` | `{fmt(r.get('overall_cv'))}` | "
-            f"`{fmt(r.get('delta_vs_best'))}` | `{fw}` | `{fmt(boot.get('ci_low'))}` | "
+            f"`{fmt(r.get('delta_vs_best'))}` | `{fw}` | `{fmt(boot.get('ci_low'))}` | `{surg_cell}` | "
             f"`{plat.get('passed', '-')}` | {reasons} |"
         )
     if not exp_rows:
-        lines.append("| - | *(none)* | - | - | - | - | - | - | - |")
+        lines.append("| - | *(none)* | - | - | - | - | - | - | - | - |")
     lines.append("")
 
     # CV-LB Anchor table
