@@ -43,6 +43,7 @@
               "LOCKBOX_CONTAMINATION",
               "SUBMISSION_FORMAT_BUG",
               "EXCESSIVE_COLLATERAL_DAMAGE",
+              "SCOPE_CREEP_OVER_MODIFICATION",
               "FOLD_OR_SLICE_DEGRADATION",
               "RULER_PROBE_OVERFIT",
               "TIMEOUT_OR_OOM_RISK",

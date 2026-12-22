@@ -105,6 +105,12 @@ def main() -> int:
                 lines.append(
                     f"- **Tight Probe-Calibrated Ruler**: `ruler={rl.get('ruler_name')}`, `ruler_delta={fmt(rl.get('ruler_delta_vs_best'))}`, `clears_lb_transfer_noise={rl.get('clears_lb_transfer_noise')}`, `diag_pred_lb={fmt(rl.get('diagnostic_predicted_lb'))} ± {fmt(rl.get('diagnostic_lb_band_plus_minus'))}`"
                 )
+            dr = be.get("delicate_regime") or {}
+            if dr.get("active") or (dr.get("diff_budget") or {}).get("present"):
+                db = dr.get("diff_budget") or {}
+                lines.append(
+                    f"- **High-Anchor Delicate Regime**: `active={dr.get('active')}`, `corr_with_base={dr.get('observed_corr_with_base')}`, `diff_lines={db.get('changed_logical_lines', 'N/A')}`, `diff_hunks={db.get('changed_hunks', 'N/A')}`, `passed={dr.get('passed')}`"
+                )
         if best_ver_p.exists():
             bv = cio.load_json(best_ver_p)
             par = (bv.get("checks") or {}).get("inference_parity") or {}

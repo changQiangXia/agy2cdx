@@ -10,8 +10,10 @@
 ## 1. Single Falsifiable Hypothesis (Minimally Invasive Surgery Principle)
 - **What changes (EXACTLY ONE variable)**:
 - **Why it should improve the official metric** (mechanism, not guesswork):
-- **Surgical restraint & scope**:
+- **Surgical restraint & High-Anchor Delicate Diff Budget**:
+  - When iterating on an already strong notebook (`--delicate-regime`): NEVER refactor unrelated code! Keep diffs tiny (`<= 80` logical changed lines, `<= 3` contiguous hunks, ZERO silent edits to seeds/splits/hparams during post-processing) and keep anchor fidelity (`pearson_corr_with_base >= 0.995`). Verify via `scripts/diff_budget_guard.py`.
   - If adding a custom module or conflict-row post-processing (`surgical_override`): target ONLY high-confidence conflict rows (`modification_rate <= 5%`, `surgical_precision >= 70%` — better to flip fewer than cause collateral damage).
+  - Respect diminishing marginal returns: a tiny, ultra-certain, non-overfit micro-gain (`+0.0001`, ≥80% fold wins, zero degradation) is GOLD; NEVER stack multiple unverified edits hoping for a dramatic LB jump!
 - **Runtime / Timeout & `< 1 MB` Code Size safety**:
   - Keep inference/post-processing vectorized (NO slow Python row loops like `iterrows()`/`.apply(axis=1)` on test set); projected Kaggle hidden-test runtime MUST stay `<= 70%` of official timeout limit.
   - Submitted kernel code (`submission_kernel/`) MUST be strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle limit). NEVER inline lookup tables, weights, large dicts/arrays, or heavy notebook cell outputs — offload artifacts to a private Kaggle Dataset and strip outputs!

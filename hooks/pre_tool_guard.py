@@ -60,6 +60,7 @@ ALLOWED_LEDGER_SCRIPTS = (
     "runtime_budget_check.py",
     "kernel_chaos_test.py",
     "manifest_lock.py",
+    "diff_budget_guard.py",
     "init_competition.sh",
     "submit_kaggle.sh",
     "promote_trick.py",

@@ -1382,6 +1382,164 @@ def test_artifact_manifest_lock(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_high_anchor_delicate_regime(tmp_root: pathlib.Path) -> None:
+    print("[TEST 16] High-Anchor Delicate Regime (diff-budget scope-creep block + tiny micro-gain acceptance + 0.5% suspicious trigger)...")
+    comp_dir = tmp_root / "delicate_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "delicate-demo", "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv", "--metric", "rmse", "--higher-is-better", "false",
+        "--delicate-regime",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(4242)
+    n_train, n_test, n_folds = 2500, 500, 5
+    y_true = rng.normal(10.0, 2.0, size=n_train)
+    folds = np.arange(n_train) % n_folds
+
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n_train):
+            w.writerow([i, f"{y_true[i]:.8f}", int(folds[i])])
+
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n_train)
+    anchor_oof = y_true + noise
+    anchor_test = rng.normal(10.0, 2.2, size=n_test)
+    p_idx = np.where(folds == 0)[0]
+
+    base_script = comp_dir / "backbones" / "strong_base.py"
+    base_script.parent.mkdir(parents=True, exist_ok=True)
+    base_script.write_text(
+        "SEED = 42\n"
+        "learning_rate = 0.03\n"
+        "def postprocess(p):\n"
+        "    return p\n",
+        encoding="utf-8",
+    )
+
+    e0 = comp_dir / "experiments" / "exp_000_anchor"
+    e0.mkdir(parents=True, exist_ok=True)
+    np.save(e0 / "oof_pred.npy", anchor_oof)
+    np.save(e0 / "test_pred.npy", anchor_test)
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--test", str(e0 / "test_pred.npy"), "--skip-parity-for-anchor",
+    ]).returncode == 0
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--is-anchor",
+    ]).returncode == 0
+
+    # Case A: Silent scope creep (editing learning_rate & adding 100 lines during postprocess) -> MUST FAIL diff_budget_guard AND evaluate!
+    e1 = comp_dir / "experiments" / "exp_001_scope_creep"
+    e1.mkdir(parents=True, exist_ok=True)
+    bad_cand = e1 / "run.py"
+    bad_cand.write_text(
+        "SEED = 999\n"
+        "learning_rate = 0.05\n"
+        + "\n".join(f"x_{i} = {i}" for i in range(95))
+        + "\ndef postprocess(p):\n    return p * 0.999\n",
+        encoding="utf-8",
+    )
+    r_db_bad = run([
+        sys.executable, str(SCRIPTS_DIR / "diff_budget_guard.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_scope_creep",
+        "--base-file", str(base_script), "--cand-file", str(bad_cand), "--mode", "postprocess",
+    ])
+    assert r_db_bad.returncode != 0, "Scope-creep + >80 line rewrite must fail diff_budget_guard!"
+    db_bad_out = json.loads(r_db_bad.stdout)
+    assert any("DIFF_TOO_LARGE" in e for e in db_bad_out["errors"])
+    assert any("SILENT_SCOPE_CREEP" in e for e in db_bad_out["errors"])
+
+    # Even if OOF improves cleanly, evaluate.py MUST reject because diff_budget_report.json FAILED!
+    tiny_good_oof = y_true + 0.9985 * noise  # ~0.15% genuine tiny gain across all 5 folds
+    np.save(e1 / "oof_pred.npy", tiny_good_oof)
+    np.save(e1 / "test_pred.npy", anchor_test)
+    np.save(e1 / "parity_val_indices.npy", p_idx)
+    np.save(e1 / "parity_val_pred.npy", tiny_good_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_scope_creep",
+        "--oof", str(e1 / "oof_pred.npy"), "--test", str(e1 / "test_pred.npy"),
+        "--parity-pred", str(e1 / "parity_val_pred.npy"), "--parity-idx", str(e1 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r_ev1 = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_scope_creep",
+        "--oof", str(e1 / "oof_pred.npy"), "--hypothesis", "Bloated scope-creep edit",
+    ])
+    assert r_ev1.returncode == 0
+    ev1 = json.loads(r_ev1.stdout)
+    assert ev1["verdict"] == "REJECT" and any("DIFF_BUDGET_FAIL" in m for m in ev1["reject_reasons"])
+
+    # Case B: Tiny, ultra-delicate 2-line postprocess edit giving a rock-solid +0.0015 micro-gain across 5/5 folds -> ACCEPTED as VERIFIED_BEST!
+    e2 = comp_dir / "experiments" / "exp_002_micro_gain"
+    e2.mkdir(parents=True, exist_ok=True)
+    good_cand = e2 / "run.py"
+    good_cand.write_text(
+        "SEED = 42\n"
+        "learning_rate = 0.03\n"
+        "def postprocess(p):\n"
+        "    return 0.9985 * p + 0.0015 * 10.0\n",
+        encoding="utf-8",
+    )
+    r_db_ok = run([
+        sys.executable, str(SCRIPTS_DIR / "diff_budget_guard.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_micro_gain",
+        "--base-file", str(base_script), "--cand-file", str(good_cand), "--mode", "postprocess",
+    ])
+    assert r_db_ok.returncode == 0, r_db_ok.stdout
+    np.save(e2 / "oof_pred.npy", tiny_good_oof)
+    np.save(e2 / "test_pred.npy", anchor_test)
+    np.save(e2 / "parity_val_indices.npy", p_idx)
+    np.save(e2 / "parity_val_pred.npy", tiny_good_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_micro_gain",
+        "--oof", str(e2 / "oof_pred.npy"), "--test", str(e2 / "test_pred.npy"),
+        "--parity-pred", str(e2 / "parity_val_pred.npy"), "--parity-idx", str(e2 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r_ev2 = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_micro_gain",
+        "--oof", str(e2 / "oof_pred.npy"), "--hypothesis", "Delicate 2-line micro-gain",
+    ])
+    assert r_ev2.returncode == 0, r_ev2.stderr
+    ev2 = json.loads(r_ev2.stdout)
+    assert ev2["verdict"] == "VERIFIED_BEST", f"Clean verified micro-gain should be VERIFIED_BEST: {ev2}"
+    assert ev2["delicate_regime"]["active"] is True and ev2["delicate_regime"]["passed"] is True
+
+    # Case C: Sudden 0.8% jump in delicate_regime (< 2% normal threshold, >= 0.5% delicate threshold) -> MUST trigger SUSPICIOUS_AUDIT_REQUIRED!
+    e3 = comp_dir / "experiments" / "exp_003_big_jump_suspicious"
+    e3.mkdir(parents=True, exist_ok=True)
+    jump_oof = y_true + 0.990 * noise  # ~0.85% drop in RMSE -> suspicious on an already-strong notebook!
+    np.save(e3 / "oof_pred.npy", jump_oof)
+    np.save(e3 / "test_pred.npy", anchor_test)
+    np.save(e3 / "parity_val_indices.npy", p_idx)
+    np.save(e3 / "parity_val_pred.npy", jump_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_big_jump_suspicious",
+        "--oof", str(e3 / "oof_pred.npy"), "--test", str(e3 / "test_pred.npy"),
+        "--parity-pred", str(e3 / "parity_val_pred.npy"), "--parity-idx", str(e3 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r_ev3 = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_big_jump_suspicious",
+        "--oof", str(e3 / "oof_pred.npy"), "--hypothesis", "0.85% jump on strong anchor",
+    ])
+    assert r_ev3.returncode == 0, r_ev3.stderr
+    ev3 = json.loads(r_ev3.stdout)
+    assert ev3["verdict"] == "SUSPICIOUS_AUDIT_REQUIRED", f"0.85% jump must trigger red-team audit in delicate_regime: {ev3}"
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -1410,8 +1568,9 @@ def main() -> int:
         test_kernel_chaos_and_packaging_parity(tmp_root)
         test_deepseek_think_extractor_and_smoke(tmp_root)
         test_artifact_manifest_lock(tmp_root)
+        test_high_anchor_delicate_regime(tmp_root)
 
-    print("\nALL 15 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 16 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

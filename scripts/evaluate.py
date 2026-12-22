@@ -115,6 +115,7 @@ def main() -> int:
     parser.add_argument("--has-tunable-params", action="store_true")
     parser.add_argument("--touched-pipeline", action="store_true")
     parser.add_argument("--surgical-mode", action="store_true", help="Enforce Minimally Invasive Surgery gates (mod_rate <= 5%%, precision >= 70%%, test/oof mod ratio consistent)")
+    parser.add_argument("--delicate-regime", action="store_true", help="Enable High-Anchor Delicate Regime: accept verified micro-gains (>=1e-7) with strict 80%% fold agreement, 0.5%% suspicious-jump audit trigger, corr>=0.995 anchor fidelity, and diff-budget check")
     parser.add_argument("--promote-audited", action="store_true")
     parser.add_argument("--audit-json", default="")
     args = parser.parse_args()
@@ -313,8 +314,11 @@ def main() -> int:
 
     # Non-Degradation Gate (Zero Worst-Fold Regression + Quantile Slice Guard + Bootstrap Downside Cap)
     nd_cfg = cfg.get("non_degradation", {})
+    dr_cfg = cfg.get("delicate_regime", {})
+    delicate_active = bool(args.delicate_regime or dr_cfg.get("enabled", False))
+
     worst_fold_delta = min(fold_deltas.values()) if fold_deltas else 0.0
-    max_wf_rel = float(nd_cfg.get("max_worst_fold_rel_drop", 0.002))
+    max_wf_rel = float(dr_cfg.get("max_worst_fold_rel_drop", 0.0005)) if delicate_active else float(nd_cfg.get("max_worst_fold_rel_drop", 0.002))
     max_wf_ratio = float(nd_cfg.get("max_worst_fold_to_gain_ratio", 0.50))
     allowed_fold_drop = min(max_wf_rel * max(abs(best_cv), 1e-6), max_wf_ratio * max(delta_vs_best, 0.0)) if delta_vs_best > 0 else 0.0
 
@@ -396,8 +400,39 @@ def main() -> int:
                 "failures": ruler_failures,
             }
 
-    # Suspicious Jump Circuit Breaker
-    rel_thr = float(sanity_cfg.get("suspicious_jump_rel_threshold", 0.02))
+    # High-Anchor Delicate Regime checks (diff_budget_report.json + prediction-space anchor fidelity)
+    diff_rep_path = exp_dir / "diff_budget_report.json"
+    delicate_failures: List[str] = []
+    diff_summary: Dict[str, Any] = {"present": diff_rep_path.exists()}
+    if diff_rep_path.exists():
+        dr_rep = cio.load_json(diff_rep_path)
+        diff_summary.update({
+            "passed": bool(dr_rep.get("passed", False)),
+            "changed_logical_lines": dr_rep.get("changed_logical_lines"),
+            "changed_hunks": dr_rep.get("changed_hunks"),
+            "errors": dr_rep.get("errors", []),
+        })
+        if not dr_rep.get("passed", False):
+            delicate_failures.append(f"DIFF_BUDGET_FAIL: {dr_rep.get('errors', [])}")
+
+    min_corr_base = float(dr_cfg.get("min_corr_with_base", 0.995))
+    obs_corr = float(surgical_info.get("pearson_corr_with_base", 1.0))
+    if delicate_active and obs_corr < min_corr_base:
+        delicate_failures.append(
+            f"ANCHOR_EQUILIBRIUM_DRIFT: pearson_corr_with_base={obs_corr:.6f} < {min_corr_base} (too aggressive on strong backbone)"
+        )
+
+    delicate_info = {
+        "active": delicate_active,
+        "min_corr_with_base": min_corr_base,
+        "observed_corr_with_base": obs_corr,
+        "diff_budget": diff_summary,
+        "passed": len(delicate_failures) == 0,
+        "failures": delicate_failures,
+    }
+
+    # Suspicious Jump Circuit Breaker (tightened to 0.5% in delicate_regime!)
+    rel_thr = float(dr_cfg.get("suspicious_jump_rel_threshold", 0.005)) if delicate_active else float(sanity_cfg.get("suspicious_jump_rel_threshold", 0.02))
     hist_mult = float(sanity_cfg.get("suspicious_jump_history_mult", 3.0))
     rel_gain = abs(delta_vs_best) / max(abs(best_cv), 1e-9) if delta_vs_best > 0 else 0.0
     hist_pos_gains = [
@@ -407,15 +442,15 @@ def main() -> int:
     ]
     suspicious_reasons: List[str] = []
     if delta_vs_best > 0 and rel_gain >= rel_thr:
-        suspicious_reasons.append(f"relative_gain={rel_gain:.4f} >= {rel_thr}")
+        suspicious_reasons.append(f"relative_gain={rel_gain:.4f} >= {rel_thr} (delicate_regime={delicate_active})")
     if delta_vs_best > 0 and len(hist_pos_gains) >= 2:
         med_hist = float(np.median(hist_pos_gains))
         if med_hist > 0 and delta_vs_best > hist_mult * med_hist:
             suspicious_reasons.append(f"delta={delta_vs_best:.6f} > {hist_mult}x median_gain ({med_hist:.6f})")
     suspicious_jump = len(suspicious_reasons) > 0
 
-    min_abs_gain = float(plat_cfg.get("min_abs_gain", 1e-6))
-    min_fold_ratio = float(val_cfg.get("min_fold_improve_ratio", 0.60))
+    min_abs_gain = float(dr_cfg.get("min_abs_gain", 1e-7)) if delicate_active else float(plat_cfg.get("min_abs_gain", 1e-6))
+    min_fold_ratio = float(dr_cfg.get("min_fold_improve_ratio", 0.80)) if delicate_active else float(val_cfg.get("min_fold_improve_ratio", 0.60))
 
     reject_reasons: List[str] = []
     if delta_vs_best <= min_abs_gain:
@@ -432,6 +467,8 @@ def main() -> int:
         reject_reasons.extend(nd_failures)
     if ruler_failures:
         reject_reasons.extend(ruler_failures)
+    if delicate_failures:
+        reject_reasons.extend(delicate_failures)
 
     if reject_reasons:
         verdict = "REJECT"
@@ -467,6 +504,7 @@ def main() -> int:
         "plateau": plateau_info,
         "surgical": surgical_info,
         "non_degradation": non_degradation_info,
+        "delicate_regime": delicate_info,
         "lb_ruler": ruler_eval,
         "suspicious_jump": suspicious_jump,
         "suspicious_reasons": suspicious_reasons,

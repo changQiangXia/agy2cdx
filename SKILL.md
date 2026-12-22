@@ -20,9 +20,11 @@ description: >-
 3. **Immutable Ground Truth**: After Phase 0 sealing (`seal_locked.py --seal`), NEVER touch `locked/*` (`metric.py`, `folds.csv`, `lockbox_idx.json`) or hand-edit `registry/*.jsonl` / `state/loop_state.json`.
 4. **Zero Magic Numbers**: Strip ALL hardcoded thresholds, blend weights, multipliers, and clips copied from public notebooks. Every tunable parameter MUST pass the 4-stage Nested CV sweep + ±5%/±10% Plateau + Fold Stability + Leave-One-Out Ablation protocol.
 5. **Strict Lockbox Quarantine**: When `n_samples >= 5000`, `locked/lockbox_idx.json` reserves 10% of OOF rows. Neither AGY nor Codex may read or fit on Lockbox indices during search. Open it AT MOST ONCE at Graduation Gate via `check_graduation.py --open-lockbox`.
-6. **Minimally Invasive Surgery & Non-Degradation (微创手术 + 不劣化铁律)**:
-   - Every optimization MUST guarantee **no material degradation** across folds (`worst_fold_delta` guarded — never rob one fold to boost mean CV), prediction quantile slices (`slice_non_degradation`), and Bootstrap downside risk (`p_degrade <= 2.5%`). If a promising step hurts a fold/slice, apply **convex damping (`λ ∈ (0, 1]`)** or tighten confidence threshold inside Nested CV; if degradation persists, roll back!
-   - Any custom module or conflict-row override MUST use `--surgical-mode` (`modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]`) — better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
+6. **High-Anchor Delicate Regime, Minimally Invasive Surgery & Non-Degradation (边缘效应精细微调 + 微创 + 不劣化铁律)**:
+   - **0-Edit Reproduction First**: Before touching a single line of a strong public notebook, first verify faithful local reproduction and lock it as `ANCHOR_BASELINE`.
+   - **Diminishing Marginal Returns (`--delicate-regime`)**: The stronger the base notebook, the smaller and more surgical each edit MUST be! Enforce [diff_budget_guard.py](./scripts/diff_budget_guard.py) (`<= 80` logical changed lines, `<= 3` hunks, ZERO silent seed/split/hparam edits during post-processing), anchor fidelity (`corr_with_base >= 0.995`), stricter `>= 80%` fold wins, and a tightened `0.5%` `SUSPICIOUS_JUMP` red-team audit trigger. **Welcome tiny verified micro-gains (`>= 1e-7`, e.g. `+0.0001`)** as long as they are certain, non-overfit, non-degrading, and aligned with online transfer — NEVER modify 5 things at once chasing a dramatic jump!
+   - **Non-Degradation**: Guard worst-fold regression, 5 quantile prediction slices (`Q1..Q5`), and Bootstrap downside risk (`p_degrade <= 2.5%`). If an idea hurts a fold/slice, apply convex damping (`λ ∈ (0, 1]`) or roll back!
+   - **Minimally Invasive Surgery (`--surgical-mode`)**: For conflict-row overrides / custom modules, enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]` — better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
 7. **Probe-Calibrated Tight Local Ruler (线上探针紧致本地标尺)**: Once `>= 3` user-approved online submissions are logged in `registry/lb_anchors.jsonl`, treat them as probes via [lb_ruler.py](./scripts/lb_ruler.py) (strict Leave-One-Probe-Out CV + L2-regularized simplex shrinkage, zero LB overfit) to calibrate a tight local ruler (`state/lb_ruler.json`). Once calibrated, `evaluate.py` enforces **Dual-Ruler Agreement** — candidates MUST improve BOTH locked CV AND the Tight Local Ruler so local improvements transfer online!
 8. **Zero-Timeout & `< 1 MB` Code-Size Submission Discipline (防超时 + 提交代码 `< 1 MB` 铁律)**: Every submitted model/notebook MUST pass [runtime_budget_check.py](./scripts/runtime_budget_check.py) — conservative hidden-test projected runtime `<= 70%` of Kaggle's official timeout limit, **submitted kernel code strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle rule — never inline large tables/weights/outputs; offload artifacts to a Kaggle Dataset and strip notebook outputs)**, zero offline network traps, vectorized post-processing, and soft time-budget fallback in multi-model ensembles.
 9. **Honest Autonomous Loop**: Keep iterating until ALL Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
@@ -100,12 +102,14 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
    Codex implements inside `experiments/<exp_id>/`, runs 4-stage Nested CV sweep (`param_sweep.py`), saves `oof_pred.npy`, `test_pred.npy`, `parity_val_pred.npy`, `parity_val_indices.npy`, `sweep_summary.json`, and `run_summary.json`.
 4. **Deterministic Verification & Scoring (Truth Engine)**:
    ```bash
+   python3 scripts/diff_budget_guard.py --comp-dir <comp_dir> --exp-id <exp_id> \
+     --base-file <base_script_or_nb> --cand-file <cand_script_or_nb> --mode <postprocess|surgical_override|...>
    python3 scripts/verify_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
      --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> [--base-test <best_test>] [--submission-csv <sub>]
    python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--touched-pipeline]
+     --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--delicate-regime] [--touched-pipeline]
    ```
-   *(Pass `--surgical-mode` for every custom module / conflict-row override rule to enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, and OOF/Test trigger-rate stability.)*
+   *(On an already strong public backbone, ALWAYS enable `--delicate-regime` — or init with `--delicate-regime` — and run `diff_budget_guard.py` before scoring so big multi-hunk rewrites and silent refactors are physically blocked!)*
 5. **Tiered Red-Team Audit (Hostile Falsification)**:
    - If `evaluate.py` outputs `SUSPICIOUS_AUDIT_REQUIRED` or `AUDIT_REQUIRED`, IMMEDIATELY run Codex skeptical audit (AGY narrative excluded!):
      ```bash

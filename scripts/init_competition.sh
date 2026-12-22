@@ -18,6 +18,7 @@ ID_COL="id"
 N_FOLDS="5"
 DATA_DIR=""
 ACTIVATE=0
+DELICATE_REGIME=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,9 +31,10 @@ while [[ $# -gt 0 ]]; do
     --id-col) ID_COL="$2"; shift 2 ;;
     --n-folds) N_FOLDS="$2"; shift 2 ;;
     --data-dir) DATA_DIR="$2"; shift 2 ;;
+    --delicate-regime) DELICATE_REGIME=1; shift ;;
     --activate) ACTIVATE=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/init_competition.sh --slug SLUG --comp-dir DIR [--mode classic_csv|code_notebook] [--metric NAME] [--higher-is-better true|false] [--activate]"
+      echo "Usage: bash scripts/init_competition.sh --slug SLUG --comp-dir DIR [--mode classic_csv|code_notebook] [--metric NAME] [--higher-is-better true|false] [--delicate-regime] [--activate]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -52,7 +54,7 @@ mkdir -p "${COMP_DIR}"/{data,locked,backbones,public_audits,experiments,registry
 
 cp -n "${REPO_ROOT}/templates/metric_template.py" "${COMP_DIR}/locked/metric.py" || true
 
-python3 - "${REPO_ROOT}" "${COMP_DIR}" "${SLUG}" "${MODE}" "${METRIC}" "${HIGHER_IS_BETTER}" "${TARGET_COL}" "${ID_COL}" "${N_FOLDS}" "${DATA_DIR}" <<'PY'
+python3 - "${REPO_ROOT}" "${COMP_DIR}" "${SLUG}" "${MODE}" "${METRIC}" "${HIGHER_IS_BETTER}" "${TARGET_COL}" "${ID_COL}" "${N_FOLDS}" "${DATA_DIR}" "${DELICATE_REGIME}" <<'PY'
 import datetime
 import json
 import pathlib
@@ -69,7 +71,8 @@ import sys
     id_col,
     n_folds_str,
     data_dir,
-) = sys.argv[1:11]
+    delicate_str,
+) = sys.argv[1:12]
 
 comp_dir = pathlib.Path(comp_dir_str).resolve()
 tpl = json.loads((pathlib.Path(repo_root) / "templates" / "competition_config.json").read_text(encoding="utf-8"))
@@ -83,6 +86,7 @@ tpl["id_col"] = id_col
 tpl["n_folds"] = int(n_folds_str)
 tpl["data_dir"] = data_dir
 tpl["sample_submission_path"] = str(pathlib.Path(data_dir) / "sample_submission.csv")
+tpl.setdefault("delicate_regime", {})["enabled"] = (delicate_str == "1")
 
 cfg_path = comp_dir / "competition_config.json"
 if not cfg_path.exists():
