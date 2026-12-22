@@ -43,9 +43,10 @@
 
 ## 核心硬护栏一览
 
-1. **没指令绝不交，有指令丝滑交**：
+1. **没指令绝不交，下发额度可免确认过夜自动 Commit + Scoring**：
    - **Codex 层**：`dispatch_codex.sh` 与 `audit_codex.sh` 物理清空 `KAGGLE_API_TOKEN`、`KAGGLE_KEY`、`KAGGLE_USERNAME`、`KAGGLE_CONFIG_DIR`，并在临时 `PATH` 拦截 `kaggle submit/push/create/version`。
-   - **AGY 层**：`hooks/pre_tool_guard.py` 对所有提交/推送/上传入口（`kaggle competitions submit`、`kaggle kernels push`、`submit_kernel.py`、`upload_dataset.py`、`submit_kaggle.sh`）强制返回 **`force_ask`**（无视 Always-Allow 缓存）。等你发指令提交时，AGY 调用 `submit_kaggle.sh`（自动识别 Classic CSV / Code 赛题），点一次确认即丝滑提交并登记 LB 锚点。
+   - **默认严格弹窗**：未授权时，`hooks/pre_tool_guard.py` 对所有提交/推送/上传入口一律返回 **`force_ask`**（无视 Always-Allow 缓存），绝不偷交。
+   - **睡前下发限额免确认（`submit_lease.py` + `PreToolUse` 自动令牌）**：当你在聊天里明确下发额度（如 *“今晚给你 3 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，不用我点确认”*）或手动运行 `submit_lease.py --grant --max-submits 3 --ttl-hours 12`，`PreToolUse` 会自动放行 kernel commit / dataset 上传（**不扣 scoring 次数**）以及 commit 成功后通过 `submit_kaggle.sh --wait-and-score` / `kaggle competitions submit` 提交 scoring，全程**免点击弹窗**；一旦用满 `N` 次或超时（默认 12h）立刻自动重新锁死回 `force_ask`，且同一句用户指令按 SHA-256 防重放，模型绝不能私自给自己续期！
 2. **杜绝“谎报军情”与偷懒停机**：
    - `hooks/pre_tool_guard.py` 禁止 AGY 直接篡改已封存的 `locked/*` 以及机器账本 `registry/*.jsonl`、`state/loop_state.json`（`deny`）。
    - `hooks/stop_graduation_gate.py` 在活跃赛题会话中，未通过 6 条毕业门槛（或诚实预算熔断）并经由 `render_report.py` 输出机器原表前，驳回 AGY 提前停机。

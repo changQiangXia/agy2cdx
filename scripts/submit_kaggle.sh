@@ -9,7 +9,9 @@
 #
 # Usage:
 #   bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message "MSG" \
-#       [--submission-file PATH] [--kernel-dir PATH] [--dry-run] [--force-ungraduated]
+#       [--submission-file PATH] [--kernel-dir PATH] [--artifact-dir PATH] \
+#       [--commit-only | --wait-and-score] [--kernel-slug SLUG] [--output-file submission.csv] \
+#       [--poll-interval 30] [--wait-timeout 36000] [--dry-run] [--force-ungraduated]
 
 set -euo pipefail
 
@@ -20,6 +22,12 @@ MESSAGE=""
 SUB_FILE=""
 KERNEL_DIR=""
 ARTIFACT_DIR=""
+KERNEL_SLUG=""
+OUTPUT_FILE="submission.csv"
+POLL_INTERVAL=30
+WAIT_TIMEOUT=36000
+COMMIT_ONLY=0
+WAIT_AND_SCORE=0
 DRY_RUN=0
 FORCE_UNGRADUATED=0
 
@@ -31,10 +39,16 @@ while [[ $# -gt 0 ]]; do
     --submission-file) SUB_FILE="$2"; shift 2 ;;
     --kernel-dir) KERNEL_DIR="$2"; shift 2 ;;
     --artifact-dir) ARTIFACT_DIR="$2"; shift 2 ;;
+    --kernel-slug) KERNEL_SLUG="$2"; shift 2 ;;
+    --output-file) OUTPUT_FILE="$2"; shift 2 ;;
+    --poll-interval) POLL_INTERVAL="$2"; shift 2 ;;
+    --wait-timeout) WAIT_TIMEOUT="$2"; shift 2 ;;
+    --commit-only) COMMIT_ONLY=1; shift ;;
+    --wait-and-score) WAIT_AND_SCORE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --force-ungraduated) FORCE_UNGRADUATED=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message MSG [--submission-file PATH] [--kernel-dir PATH] [--artifact-dir PATH] [--dry-run] [--force-ungraduated]"
+      echo "Usage: bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message MSG [--submission-file PATH] [--kernel-dir PATH] [--artifact-dir PATH] [--commit-only|--wait-and-score] [--kernel-slug SLUG] [--output-file submission.csv] [--dry-run] [--force-ungraduated]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -59,8 +73,13 @@ if not force_flag:
     if state.get("graduation_status") != "GRADUATION_PASS":
         print(f"ERROR: Graduation Gate NOT passed (status={state.get('graduation_status')}). Pass --force-ungraduated ONLY with explicit user override.", file=sys.stderr)
         sys.exit(2)
-    if state.get("best_exp_id") and state.get("best_exp_id") != exp_id:
-        print(f"ERROR: Requested exp_id={exp_id} does not match verified best_exp_id={state.get('best_exp_id')}.", file=sys.stderr)
+    allowed_ids = set()
+    if state.get("best_exp_id"):
+        allowed_ids.add(state["best_exp_id"])
+    for fid in (state.get("arena") or {}).get("selected_exp_ids") or []:
+        allowed_ids.add(fid)
+    if allowed_ids and exp_id not in allowed_ids:
+        print(f"ERROR: Requested exp_id={exp_id} is not in verified finalist(s) {sorted(allowed_ids)}.", file=sys.stderr)
         sys.exit(2)
     rb_path = comp_dir / "experiments" / exp_id / "runtime_budget_report.json"
     comp_mode = cfg.get("competition_mode", "classic_csv")
@@ -84,6 +103,7 @@ print(json.dumps({
     "mode": cfg.get("competition_mode", "classic_csv"),
     "sample_sub": cfg.get("sample_submission_path", ""),
     "kernel_dir": cfg.get("code_competition", {}).get("kernel_dir", "submission_kernel"),
+    "kernel_slug": cfg.get("code_competition", {}).get("kernel_slug", ""),
     "artifact_staging_dir": cfg.get("code_competition", {}).get("artifact_staging_dir", ""),
     "best_cv": state.get("best_cv"),
 }))
@@ -130,9 +150,59 @@ PY
       --comp-dir "${COMP_DIR}" --artifact-dir "${ARTIFACT_DIR}" \
       --manifest "${KERNEL_DIR}/artifact_manifest.json" --verify
   fi
-  echo "[agy2cdx] Mode=code_notebook | slug=${SLUG} | exp=${EXP_ID} | kernel_dir=${KERNEL_DIR}"
+  if [[ -z "${KERNEL_SLUG}" ]]; then
+    KERNEL_SLUG="$(python3 - "${KERNEL_DIR}" "${META_JSON}" <<'PY'
+import json, pathlib, sys
+kdir = pathlib.Path(sys.argv[1])
+meta = json.loads(sys.argv[2])
+km = kdir / "kernel-metadata.json"
+slug = ""
+if km.exists():
+    try:
+        slug = str(json.loads(km.read_text(encoding="utf-8")).get("id") or "")
+    except Exception:
+        pass
+print(slug or meta.get("kernel_slug") or "")
+PY
+)"
+  fi
+
+  echo "[agy2cdx] Mode=code_notebook | slug=${SLUG} | exp=${EXP_ID} | kernel_dir=${KERNEL_DIR} | commit_only=${COMMIT_ONLY} | wait_and_score=${WAIT_AND_SCORE}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "[agy2cdx][DRY-RUN] Would push/submit kernel from ${KERNEL_DIR} with message: ${MESSAGE}"
+    if [[ "${COMMIT_ONLY}" -eq 1 ]]; then
+      echo "[agy2cdx][DRY-RUN] Would commit kernel only: kaggle kernels push -p ${KERNEL_DIR}"
+    elif [[ "${WAIT_AND_SCORE}" -eq 1 ]]; then
+      echo "[agy2cdx][DRY-RUN] Would commit kernel, poll '${KERNEL_SLUG}' until COMPLETE, then submit scoring: kaggle competitions submit -c ${SLUG} -k ${KERNEL_SLUG} -f ${OUTPUT_FILE} -m \"${MESSAGE}\""
+    else
+      echo "[agy2cdx][DRY-RUN] Would push/submit kernel from ${KERNEL_DIR} with message: ${MESSAGE}"
+    fi
+  elif [[ "${COMMIT_ONLY}" -eq 1 ]]; then
+    kaggle kernels push -p "${KERNEL_DIR}"
+  elif [[ "${WAIT_AND_SCORE}" -eq 1 ]]; then
+    if [[ -z "${KERNEL_SLUG}" ]]; then
+      echo "ERROR: --wait-and-score requires --kernel-slug or kernel-metadata.json 'id'." >&2
+      exit 1
+    fi
+    kaggle kernels push -p "${KERNEL_DIR}"
+    echo "[agy2cdx] Kernel commit pushed (${KERNEL_SLUG}). Polling status every ${POLL_INTERVAL}s until COMPLETE..."
+    ELAPSED=0
+    while true; do
+      sleep "${POLL_INTERVAL}"
+      ELAPSED=$((ELAPSED + POLL_INTERVAL))
+      KSTAT="$(kaggle kernels status "${KERNEL_SLUG}" 2>&1 || true)"
+      echo "[agy2cdx] [${ELAPSED}s] ${KSTAT}"
+      if echo "${KSTAT}" | grep -iqE 'has status "complete"|status.*complete'; then
+        echo "[agy2cdx] Kernel commit COMPLETE -> submitting for competition scoring..."
+        kaggle competitions submit -c "${SLUG}" -k "${KERNEL_SLUG}" -f "${OUTPUT_FILE}" -m "${MESSAGE}"
+        break
+      elif echo "${KSTAT}" | grep -iqE 'has status "(error|cancel)|status.*(error|cancel)'; then
+        echo "ERROR: Kernel commit failed/cancelled (${KSTAT}); aborting scoring submission without wasting quota." >&2
+        exit 3
+      elif [[ "${ELAPSED}" -ge "${WAIT_TIMEOUT}" ]]; then
+        echo "ERROR: Timed out waiting for kernel commit (${ELAPSED}s >= ${WAIT_TIMEOUT}s)." >&2
+        exit 4
+      fi
+    done
   else
     # Prefer nvidia-kaggle-skill submit_kernel.py if installed, else kaggle kernels push
     NV_SUBMIT="$(python3 - "${REPO_ROOT}" <<'PY'
@@ -168,9 +238,10 @@ else
 fi
 
 # Log submission receipt into registry/lb_anchors.jsonl (pending LB score update)
-python3 - "${COMP_DIR}" "${EXP_ID}" "${SLUG}" "${MODE}" "${MESSAGE}" "${BEST_CV}" "${DRY_RUN}" <<'PY'
+python3 - "${COMP_DIR}" "${EXP_ID}" "${SLUG}" "${MODE}" "${MESSAGE}" "${BEST_CV}" "${DRY_RUN}" "${COMMIT_ONLY}" <<'PY'
 import datetime, json, pathlib, sys
-comp_dir, exp_id, slug, mode, msg, best_cv, dry_run = sys.argv[1:8]
+comp_dir, exp_id, slug, mode, msg, best_cv, dry_run, commit_only = sys.argv[1:9]
+status = "DRY_RUN" if dry_run == "1" else ("COMMIT_ONLY" if commit_only == "1" else "SUBMITTED_PENDING_LB")
 entry = {
     "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     "exp_id": exp_id,
@@ -179,9 +250,9 @@ entry = {
     "message": msg,
     "local_cv": None if best_cv in ("None", "") else float(best_cv),
     "public_lb": None,
-    "status": "DRY_RUN" if dry_run == "1" else "SUBMITTED_PENDING_LB",
+    "status": status,
 }
-if dry_run != "1":
+if dry_run != "1" and commit_only != "1":
     anchors = pathlib.Path(comp_dir) / "registry" / "lb_anchors.jsonl"
     with anchors.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")

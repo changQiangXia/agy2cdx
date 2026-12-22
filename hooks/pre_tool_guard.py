@@ -17,26 +17,88 @@ Zero third-party dependencies (Python stdlib only).
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import json
 import os
 import pathlib
 import re
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-# Patterns that represent externally visible Kaggle submissions, kernel pushes, or dataset uploads.
-SUBMIT_PATTERNS = [
-    r"\bkaggle\s+(competitions|c)\s+submit\b",
+# Category A: Kernel commit & dataset artifact uploads (do NOT burn Kaggle daily scoring quota).
+COMMIT_UPLOAD_PATTERNS = [
     r"\bkaggle\s+(kernels|k)\s+push\b",
     r"\bkaggle\s+(datasets|d)\s+(create|version)\b",
-    r"\bsubmit_kernel\.py\b",
     r"\bupload_dataset\.py\b",
-    r"\bsubmit_kaggle\.sh\b",
-    r"\bcompetition_submit\s*\(",
     r"\bkernels_push\s*\(",
     r"\bdataset_create_new\s*\(",
     r"\bdataset_create_version\s*\(",
 ]
+
+# Category B: Competition scoring submissions (consume granted scoring quota).
+SCORING_SUBMIT_PATTERNS = [
+    r"\bkaggle\s+(competitions|c)\s+submit\b",
+    r"\bsubmit_kernel\.py\b",
+    r"\bsubmit_kaggle\.sh\b",
+    r"\bcompetition_submit\s*\(",
+]
+
+LEASE_GRANT_PATTERN = r"\bsubmit_lease\.py\b[^\n]*--grant\b"
+
+# Global prohibition patterns in user input -> NEVER auto-grant scoring!
+NO_SUBMIT_NEGATION_RE = re.compile(
+    r"(?:未(?:经)?允许|没有(?:我的)?允许|严禁|禁止|不得|不要|别|先不(?:要)?|切勿|不可)"
+    r"[\s，,、]{0,6}(?:自动|私自|直接)?[\s]{0,2}(?:提交|交|scoring|评分|submit)"
+    r"|\b(?:do\s+not|don't|never|no)\s+(?:auto[- ]?)?submit\b",
+    flags=re.IGNORECASE,
+)
+
+NO_COMMIT_NEGATION_RE = re.compile(
+    r"(?:严禁|禁止|不得|不要|别|先不(?:要)?|切勿)[\s]{0,4}(?:自动|直接)?[\s]{0,2}(?:commit|push|推送)"
+    r"|\b(?:do\s+not|don't|never|no)\s+(?:commit|push)\b",
+    flags=re.IGNORECASE,
+)
+
+CN_NUM_MAP = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
+
+# Explicit positive authorization patterns in host-verified lastUserInput.
+# Intentionally strict so questions ("每天能提交几次?") or past-tense mentions ("上次提交的日志") NEVER match.
+EXPLICIT_QUOTA_GRANT_RE = re.compile(
+    r"(?:给你|下发|分配|开放|授权|允许(?:你)?|批准|配额|额度|留给你|给它)"
+    r"[^\n。！？!?]{0,18}?"
+    r"(?:([0-9]+|[一二两三四五六七八九十])\s*(?:次|个|份|发))?"
+    r"[^\n。！？!?]{0,8}?(?:提交(?:次数|额度|名额|机会)?|scoring|评分)"
+    r"|(?:提交(?:次数|额度|名额)|scoring\s*(?:quota|submits?))"
+    r"[^\n。！？!?]{0,8}?([0-9]+|[一二两三四五六七八九十])\s*(?:次|个)?"
+    r"|\b(?:grant|allow|authorize|give)\b[^\n.!?]{0,24}\b([0-9]+)\s*(?:kaggle\s+)?(?:submits?|submissions?)\b",
+    flags=re.IGNORECASE,
+)
+
+EXPLICIT_SCORING_CMD_RE = re.compile(
+    r"(?:commit\s*(?:成功|完成|完|通过)?\s*(?:后|之后|即可|就|并)?\s*(?:可以|直接|自动)?\s*(?:提交|交|跑)?\s*(?:scoring|评分|提交)?)"
+    r"|(?:(?:直接|自动|现在|立刻|马上|可以[，,、\s]*|批准|同意|放行|免确认|跳过(?:确认|限制)|不用(?:我)?(?:点击)?确认)[^\n。！？!?]{0,16}(?:提交|scoring|评分))"
+    r"|(?:(?:提交|scoring)[^\n。！？!?]{0,14}(?:吧|免确认|跳过(?:确认|限制)|不用(?:我)?(?:点击)?确认))"
+    r"|\b(?:go\s+ahead\s+and\s+submit|auto[- ]?submit|submit\s+for\s+scoring\s+without\s+(?:asking|confirmation))\b",
+    flags=re.IGNORECASE,
+)
+
+EXPLICIT_COMMIT_CMD_RE = re.compile(
+    r"(?:允许|批准|可以|直接|自动|跳过(?:确认|限制)|不用(?:我)?(?:点击)?确认|下发|给它|给你)[^\n。！？!?]{0,20}(?:commit|kernels?\s*push|push|推送)"
+    r"|(?:commit\s*(?:和|与|并|并且|之后|后|成功))"
+    r"|\b(?:auto[- ]?commit|allow\s+commit|commit\s+and\s+(?:auto[- ]?)?submit)\b",
+    flags=re.IGNORECASE,
+)
+
+COUNT_EXTRACT_RE = re.compile(
+    r"([0-9]+|[一二两三四五六七八九十])\s*(?:次|个|份|发)\s*(?:线上)?(?:提交|候选|scoring|评分)"
+    r"|(?:提交(?:次数|额度|名额)|(?:submits?|submissions?)\s*(?:quota|limit)?)\s*[:=：]?\s*([0-9]+|[一二两三四五六七八九十])"
+    r"|\b([0-9]+)\s*(?:submits?|submissions?)\b",
+    flags=re.IGNORECASE,
+)
 
 # Shell patterns that attempt to mutate sealed locked/ or machine-only ledger files directly.
 LOCKED_SHELL_WRITE_PATTERNS = [
@@ -45,7 +107,7 @@ LOCKED_SHELL_WRITE_PATTERNS = [
 ]
 
 LEDGER_SHELL_TAMPER_PATTERNS = [
-    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler|shelved_branches|arena_report)\.json)",
+    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler|shelved_branches|arena_report|submit_lease|submit_lease_prompts)\.json)",
 ]
 
 # Catastrophic host commands that should still prompt the user (`ask`) rather than auto-allow.
@@ -75,6 +137,7 @@ ALLOWED_LEDGER_SCRIPTS = (
     "diff_budget_guard.py",
     "init_competition.sh",
     "submit_kaggle.sh",
+    "submit_lease.py",
     "promote_trick.py",
 )
 
@@ -86,6 +149,8 @@ MACHINE_LEDGER_SUFFIXES = (
     "/state/loop_owner.json",
     "/state/shelved_branches.json",
     "/state/arena_report.json",
+    "/state/submit_lease.json",
+    "/state/submit_lease_prompts.json",
 )
 
 # Scripts whose execution binds the calling conversationId as the active Kaggle loop owner.
@@ -99,6 +164,7 @@ OWNER_BINDING_SCRIPTS = (
     "gate_exp.py",
     "arena_select.py",
     "handoff_snapshot.py",
+    "submit_lease.py",
     "verify_exp.py",
     "evaluate.py",
     "param_sweep.py",
@@ -182,21 +248,264 @@ def has_sealed_locked_dir(cwd: str, workspace_paths: list[str]) -> bool:
     return False
 
 
-def check_run_command(args: Dict[str, Any], cwd: str, workspace_paths: list[str]) -> Optional[Dict[str, Any]]:
+def _parse_int_token(tok: str) -> Optional[int]:
+    t = tok.strip()
+    if not t:
+        return None
+    if t.isdigit():
+        return int(t)
+    return CN_NUM_MAP.get(t)
+
+
+def parse_user_submit_authorization(last_user_input: str) -> Dict[str, Any]:
+    """Parse explicit user authorization for commit / scoring / submission quota from host-verified lastUserInput."""
+    text = (last_user_input or "").strip()
+    if not text:
+        return {"allow_commit": False, "allow_scoring": False, "max_submits": 0}
+
+    # Ignore pure questions asking about Kaggle rules (e.g. "每天可以提交几次?")
+    if text.endswith(("?", "？")) and not re.search(r"(?:给你|下发|批准|允许|免确认|跳过确认|不用确认)", text):
+        return {"allow_commit": False, "allow_scoring": False, "max_submits": 0}
+
+    scoring_negated = bool(NO_SUBMIT_NEGATION_RE.search(text))
+    commit_negated = bool(NO_COMMIT_NEGATION_RE.search(text))
+
+    has_quota = bool(EXPLICIT_QUOTA_GRANT_RE.search(text))
+    has_scoring_cmd = bool(EXPLICIT_SCORING_CMD_RE.search(text))
+    has_commit_cmd = bool(EXPLICIT_COMMIT_CMD_RE.search(text))
+
+    allow_scoring = (not scoring_negated) and (has_quota or has_scoring_cmd)
+    allow_commit = (not commit_negated) and (has_commit_cmd or allow_scoring)
+
+    max_submits = 0
+    if allow_scoring:
+        counts = []
+        for m in COUNT_EXTRACT_RE.finditer(text):
+            for g in m.groups():
+                if g:
+                    v = _parse_int_token(g)
+                    if v is not None and v > 0:
+                        counts.append(v)
+        max_submits = max(1, min(10, counts[0])) if counts else 1
+
+    return {
+        "allow_commit": allow_commit,
+        "allow_scoring": allow_scoring,
+        "max_submits": max_submits,
+    }
+
+
+def _prompt_fingerprint(last_user_input: str, conversation_id: str) -> str:
+    raw = f"{conversation_id}::{last_user_input.strip()}".encode("utf-8", errors="replace")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def _load_consumed_prompts(comp_dir: pathlib.Path) -> set[str]:
+    p = comp_dir / "state" / "submit_lease_prompts.json"
+    if not p.exists():
+        return set()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return set(data.get("consumed_hashes") or [])
+    except Exception:
+        return set()
+
+
+def _record_consumed_prompt(comp_dir: pathlib.Path, phash: str) -> None:
+    p = comp_dir / "state" / "submit_lease_prompts.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    hashes = sorted(_load_consumed_prompts(comp_dir) | {phash})[-64:]
+    p.write_text(json.dumps({"consumed_hashes": hashes}, indent=2) + "\n", encoding="utf-8")
+
+
+def _load_active_lease(comp_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
+    p = comp_dir / "state" / "submit_lease.json"
+    if not p.exists():
+        return None
+    try:
+        lease = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not lease.get("active"):
+        return None
+    exp_raw = lease.get("expires_at_utc")
+    if exp_raw:
+        try:
+            exp_dt = datetime.datetime.fromisoformat(str(exp_raw))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+            if datetime.datetime.now(datetime.timezone.utc) >= exp_dt:
+                lease["active"] = False
+                lease["status"] = "EXPIRED"
+                p.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                return None
+        except Exception:
+            return None
+    return lease
+
+
+def _save_lease(comp_dir: pathlib.Path, lease: Dict[str, Any]) -> None:
+    p = comp_dir / "state" / "submit_lease.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _classify_external_action(cmd: str) -> Optional[Tuple[str, str]]:
+    """Return ('LEASE_GRANT'|'COMMIT_OR_UPLOAD'|'SCORING_SUBMIT', matched_pattern) or None."""
+    if re.search(LEASE_GRANT_PATTERN, cmd, flags=re.IGNORECASE):
+        return ("LEASE_GRANT", LEASE_GRANT_PATTERN)
+    # submit_kaggle.sh --commit-only counts as COMMIT_OR_UPLOAD (does NOT burn scoring quota)
+    if re.search(r"\bsubmit_kaggle\.sh\b", cmd, flags=re.IGNORECASE) and "--commit-only" in cmd:
+        return ("COMMIT_OR_UPLOAD", r"\bsubmit_kaggle\.sh\b.*--commit-only")
+    for pat in SCORING_SUBMIT_PATTERNS:
+        if re.search(pat, cmd, flags=re.IGNORECASE):
+            return ("SCORING_SUBMIT", pat)
+    for pat in COMMIT_UPLOAD_PATTERNS:
+        if re.search(pat, cmd, flags=re.IGNORECASE):
+            return ("COMMIT_OR_UPLOAD", pat)
+    return None
+
+
+def _try_authorize_via_lease(
+    action_kind: str,
+    cmd: str,
+    cwd: str,
+    workspace_paths: list[str],
+    last_user_input: str,
+    conversation_id: str,
+) -> Optional[Dict[str, Any]]:
+    """Return {'decision': 'allow', ...} if covered by an active lease or fresh explicit user authorization; else None."""
+    comp_dir = find_comp_dir_for_binding(cmd, cwd, workspace_paths)
+    if comp_dir is None:
+        return None
+
+    is_dry_run = "--dry-run" in cmd
+
+    # Special handling: submit_lease.py --grant
+    if action_kind == "LEASE_GRANT":
+        auth = parse_user_submit_authorization(last_user_input)
+        phash = _prompt_fingerprint(last_user_input, conversation_id) if last_user_input.strip() else ""
+        if not phash or phash in _load_consumed_prompts(comp_dir):
+            return None
+        commit_only_req = "--commit-only" in cmd
+        m_sub = re.search(r"--max-submits(?:=|\s+)(\d+)", cmd)
+        req_submits = 0 if commit_only_req else (int(m_sub.group(1)) if m_sub else 1)
+        if commit_only_req:
+            if auth["allow_commit"]:
+                _record_consumed_prompt(comp_dir, phash)
+                return {"decision": "allow", "reason": "AGY2CDX SUBMIT LEASE: Auto-approved commit-only lease from explicit user prompt."}
+            return None
+        if auth["allow_scoring"] and req_submits <= auth["max_submits"]:
+            _record_consumed_prompt(comp_dir, phash)
+            return {
+                "decision": "allow",
+                "reason": f"AGY2CDX SUBMIT LEASE: Auto-approved {req_submits}-submit lease from explicit user prompt.",
+            }
+        return None
+
+    # 1. Check existing active, non-expired lease
+    lease = _load_active_lease(comp_dir)
+
+    def _lease_can_cover(ls: Optional[Dict[str, Any]]) -> bool:
+        if not ls or not ls.get("active"):
+            return False
+        if action_kind == "COMMIT_OR_UPLOAD":
+            return bool(ls.get("allow_commit")) and int(ls.get("commits_used", 0)) < int(ls.get("max_commits", 0))
+        if action_kind == "SCORING_SUBMIT":
+            return bool(ls.get("allow_scoring")) and int(ls.get("submits_used", 0)) < int(ls.get("max_submits", 0))
+        return False
+
+    # 2. If no active covering lease yet, check if host-verified lastUserInput is a FRESH explicit user authorization
+    if not _lease_can_cover(lease) and last_user_input.strip():
+        phash = _prompt_fingerprint(last_user_input, conversation_id)
+        if phash not in _load_consumed_prompts(comp_dir):
+            auth = parse_user_submit_authorization(last_user_input)
+            can_mint = (
+                (action_kind == "COMMIT_OR_UPLOAD" and auth["allow_commit"])
+                or (action_kind == "SCORING_SUBMIT" and auth["allow_scoring"])
+            )
+            if can_mint:
+                now = datetime.datetime.now(datetime.timezone.utc)
+                max_sub = int(auth["max_submits"]) if auth["allow_scoring"] else 0
+                max_com = max(max_sub * 4, 12)
+                lease = {
+                    "active": True,
+                    "status": "ACTIVE",
+                    "granted_by": "host_verified_user_prompt",
+                    "granted_at_utc": now.isoformat(),
+                    "expires_at_utc": (now + datetime.timedelta(hours=12)).isoformat(),
+                    "ttl_hours": 12.0,
+                    "allow_commit": bool(auth["allow_commit"]),
+                    "allow_scoring": bool(auth["allow_scoring"]),
+                    "max_submits": max_sub,
+                    "submits_used": 0,
+                    "max_commits": max_com,
+                    "commits_used": 0,
+                    "note": last_user_input.strip()[:160],
+                    "history": [],
+                }
+                _save_lease(comp_dir, lease)
+                _record_consumed_prompt(comp_dir, phash)
+
+    if not _lease_can_cover(lease) or lease is None:
+        return None
+
+    # 3. Consume 1 unit from lease (skip quota deduction on --dry-run)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if not is_dry_run:
+        if action_kind == "COMMIT_OR_UPLOAD":
+            lease["commits_used"] = int(lease.get("commits_used", 0)) + 1
+        elif action_kind == "SCORING_SUBMIT":
+            lease["submits_used"] = int(lease.get("submits_used", 0)) + 1
+
+        hist = list(lease.get("history") or [])
+        hist.append({"timestamp_utc": now_iso, "action": action_kind, "cmd": cmd[:180]})
+        lease["history"] = hist[-50:]
+
+        rem_sub = max(0, int(lease.get("max_submits", 0)) - int(lease.get("submits_used", 0))) if lease.get("allow_scoring") else 0
+        rem_com = max(0, int(lease.get("max_commits", 0)) - int(lease.get("commits_used", 0))) if lease.get("allow_commit") else 0
+        if (not lease.get("allow_scoring") or rem_sub == 0) and (not lease.get("allow_commit") or rem_com == 0):
+            lease["active"] = False
+            lease["status"] = "EXHAUSTED"
+        _save_lease(comp_dir, lease)
+
+    rem_sub_now = max(0, int(lease.get("max_submits", 0)) - int(lease.get("submits_used", 0))) if lease.get("allow_scoring") else 0
+    return {
+        "decision": "allow",
+        "reason": (
+            f"AGY2CDX SUBMIT LEASE ({action_kind}): Allowed under active user-authorized lease "
+            f"(scoring used={lease.get('submits_used', 0)}/{lease.get('max_submits', 0)}, remaining={rem_sub_now}; "
+            f"commits used={lease.get('commits_used', 0)}/{lease.get('max_commits', 0)})."
+        ),
+    }
+
+
+def check_run_command(
+    args: Dict[str, Any],
+    cwd: str,
+    workspace_paths: list[str],
+    last_user_input: str = "",
+    conversation_id: str = "",
+) -> Optional[Dict[str, Any]]:
     cmd = args.get("CommandLine") or args.get("commandLine") or ""
     if not cmd:
         return None
 
-    # 1. Force explicit user approval on ALL external submission / kernel push / dataset upload commands
-    for pat in SUBMIT_PATTERNS:
-        if re.search(pat, cmd, flags=re.IGNORECASE):
-            return {
-                "decision": "force_ask",
-                "reason": (
-                    "AGY2CDX SUBMIT GUARD: External Kaggle submission, kernel push, or dataset upload detected "
-                    f"(matched `{pat}`). Explicit user approval is mandatory even if Always-Allow is cached."
-                ),
-            }
+    # 1. External submission / kernel commit / dataset upload / lease grant guard
+    classified = _classify_external_action(cmd)
+    if classified is not None:
+        action_kind, pat = classified
+        allowed = _try_authorize_via_lease(action_kind, cmd, cwd, workspace_paths, last_user_input, conversation_id)
+        if allowed is not None:
+            return allowed
+        return {
+            "decision": "force_ask",
+            "reason": (
+                f"AGY2CDX SUBMIT GUARD ({action_kind}): External Kaggle submission, kernel commit, dataset upload, "
+                f"or lease grant detected (matched `{pat}`). No active user-authorized submission lease with remaining "
+                "quota covers this action — explicit user approval is mandatory."
+            ),
+        }
 
     # 2. Block shell tampering with machine ledgers unless invoking official deterministic scripts
     uses_official_script = any(s in cmd for s in ALLOWED_LEDGER_SCRIPTS)
@@ -299,12 +608,13 @@ def main() -> int:
     cwd = str(payload.get("cwd") or "")
     workspace_paths = [str(p) for p in (payload.get("workspacePaths") or [])]
     conversation_id = str(payload.get("conversationId") or "").strip()
+    last_user_input = str(payload.get("lastUserInput") or "")
 
     decision: Optional[Dict[str, Any]] = None
     if tool_name in ("write_file", "edit_file"):
         decision = check_file_tool(tool_name, args)
     elif tool_name == "run_command":
-        decision = check_run_command(args, cwd, workspace_paths)
+        decision = check_run_command(args, cwd, workspace_paths, last_user_input, conversation_id)
         if decision is None or decision.get("decision") == "allow":
             cmd = str(args.get("CommandLine") or args.get("commandLine") or "")
             bind_loop_owner(cmd, cwd, workspace_paths, conversation_id)
