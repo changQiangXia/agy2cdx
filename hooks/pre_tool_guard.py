@@ -45,7 +45,7 @@ LOCKED_SHELL_WRITE_PATTERNS = [
 ]
 
 LEDGER_SHELL_TAMPER_PATTERNS = [
-    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/loop_state\.json)",
+    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler)\.json)",
 ]
 
 # Official deterministic agy2cdx scripts allowed to run and update ledgers.
@@ -53,6 +53,7 @@ ALLOWED_LEDGER_SCRIPTS = (
     "evaluate.py",
     "verify_exp.py",
     "cv_lb_check.py",
+    "lb_ruler.py",
     "check_graduation.py",
     "render_report.py",
     "lockbox_split.py",
@@ -66,6 +67,7 @@ MACHINE_LEDGER_SUFFIXES = (
     "/registry/experiments.jsonl",
     "/registry/lb_anchors.jsonl",
     "/state/loop_state.json",
+    "/state/lb_ruler.json",
 )
 
 

@@ -164,6 +164,7 @@ add_file("LOCKED METRIC", comp_dir / "locked" / "metric.py", 8000)
 add_file("EVAL REPORT", exp_dir / "eval_report.json", 12000)
 add_file("VERIFY REPORT", exp_dir / "verify_report.json", 12000)
 add_file("RUNTIME BUDGET REPORT", exp_dir / "runtime_budget_report.json", 8000)
+add_file("TIGHT LB RULER", comp_dir / "state" / "lb_ruler.json", 8000)
 add_file("SWEEP SUMMARY", exp_dir / "sweep_summary.json", 12000)
 add_file("RUN SUMMARY", exp_dir / "run_summary.json", 8000)
 
@@ -187,7 +188,7 @@ CHECKLIST TO ATTACK RUTHLESSLY:
 3. Are there ANY hardcoded magic constants not backed by Nested CV search + plateau stability? -> HIGH severity MAGIC_NUMBER.
 4. Is there ANY target/feature/scaler/encoder leakage across folds or from test set? -> HIGH severity DATA_LEAKAGE.
 5. Does test inference/post-processing match validation/OOF pipeline 100% identically? -> HIGH severity INFERENCE_PARITY_BUG.
-6. Does custom post-processing violate Minimally Invasive Surgery (excessive collateral damage `n_hurt`, touching broad low-confidence regions instead of a tiny high-confidence conflict subset)? -> HIGH severity EXCESSIVE_COLLATERAL_DAMAGE.
+6. Does custom post-processing violate Minimally Invasive Surgery (excessive collateral damage `n_hurt`, touching broad low-confidence regions instead of a tiny high-confidence conflict subset) or cause fold/quantile-slice degradation ("robbing one fold/slice to pump mean CV")? -> HIGH severity EXCESSIVE_COLLATERAL_DAMAGE or FOLD_OR_SLICE_DEGRADATION.
 7. Could inference/post-processing/submission kernel TIME OUT or OOM on Kaggle's larger hidden private test set (slow row loops, missing `torch.no_grad()`, online `from_pretrained()`, >70% timeout budget utilization, no deadline fallback)? -> HIGH severity TIMEOUT_OR_OOM_RISK.
 8. Only output \`verdict: "AUDIT_PASS"\` if \`high_severity_count == 0\` and you genuinely failed to falsify the result.
 

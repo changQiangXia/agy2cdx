@@ -35,16 +35,30 @@ When combining multiple `TIER_A` backbones cached in `backbones/`:
 3. Prefer low-DOF constrained combinations first (non-negative simplex weights summing to 1, rank average, log-odds / logit blending, ridge with L2 regularization fitted inside Nested CV) before complex stackers.
 4. Apply post-processing AFTER ensembling (or verify order via LOO ablation) so individual models aren't distorted before blending.
 
-## 5. Minimally Invasive Surgery Rule (微创手术原则：宁可少翻绝不误伤)
-When adding custom post-processing modules, conflict-resolution overrides, or rule-based adjustments on top of a strong verified public backbone:
-1. **Target ONLY High-Confidence Conflict Rows**: Never apply aggressive global overrides to low-confidence regions where the backbone is already strong.
-2. **Enforce `--surgical-mode` in `evaluate.py`**:
-   - **`modification_rate <= 5%`** (configurable per competition — tighter `1%–2%` is even better!): keep interventions surgical and minimal.
-   - **`surgical_precision = n_helped / (n_helped + n_hurt) >= 70%`** (`collateral_damage_rate <= 30%`): prefer flipping fewer rows with 85% precision over flipping 10× more rows at 53% precision!
-   - **`test_oof_mod_rate_ratio in [0.40, 2.50]`**: if a surgical rule fires on 1.5% of OOF rows, it MUST fire on a comparable share of Test rows (a 10× spike on Test signals a distribution/pipeline bug!).
-3. **Single-Variable Restraint**: Never bundle 3 conflict rules into one experiment. Validate each surgical rule individually, then run Stage 4 LOO ablation.
+## 5. Non-Degradation & Minimally Invasive Surgery Rules (不劣化 + 微创手术原则)
+1. **Monotonic Non-Degradation Gate (Enforced on EVERY Experiment in `evaluate.py`)**:
+   - **Zero Worst-Fold Regression**: Never sacrifice one fold to inflate mean CV ("拆东墙补西墙"). `worst_fold_delta` must stay above `-min(max_worst_fold_rel_drop * |best_cv|, 0.5 * delta_vs_best)`.
+   - **Quantile-Slice Non-Degradation**: Across 5 prediction quantile slices (`Q1..Q5`), no slice may suffer a severe relative drop (`> 1.5%`) and at most `40%` of slices may regress slightly.
+   - **Bootstrap Downside Risk Cap**: `p_non_improve <= 0.025` (resampling probability of degradation strictly bounded).
+   - **Convex Damping Fallback**: If an idea improves mean CV but trips worst-fold or slice degradation, shrink intervention strength (`pred_damped = (1 - λ) * base + λ * cand`, fitting `λ ∈ (0, 1]` inside Nested CV) or raise the conflict confidence threshold until degradation disappears; if it still degrades, **roll back cleanly**.
+2. **Minimally Invasive Surgery (`--surgical-mode`: 宁可少翻绝不误伤)**:
+   - Target ONLY high-confidence conflict rows: **`modification_rate <= 5%`** (tighter `1%–2%` is even better!), **`surgical_precision = n_helped / (n_helped + n_hurt) >= 70%`** (`collateral_damage_rate <= 30%`), and **`test_oof_mod_rate_ratio in [0.40, 2.50]`**.
+   - Single-variable restraint: test one surgical rule at a time, then prune via Stage 4 LOO ablation.
 
-## 6. Submission Timeout Prevention Gate (`scripts/runtime_budget_check.py`)
+## 6. Probe-Calibrated Tight Local Ruler (`scripts/lb_ruler.py`)
+Once you organically accumulate `M >= 3` **user-approved** online submissions with real Public LB scores in `registry/lb_anchors.jsonl`, treat them as **calibration probes** (NEVER submit dummy LB probes to leak targets!):
+1. **Strict Anti-Overfitting LOPO Calibration**:
+   - `lb_ruler.py --calibrate` compares candidate local rulers strictly via **Leave-One-Probe-Out (LOPO) Cross-Validation**:
+     - `uniform_oof` (unweighted overall OOF)
+     - `mean_fold` (unweighted fold average)
+     - `variance_penalized_lcb` (`CV ± 0.5 * fold_std` — rewards fold stability)
+     - `adversarial_density_weighted` (0-DOF test-density reweighting if `locked/test_density_weights.npy` was saved in Phase 0)
+     - `regularized_fold_weighted` (ONLY when `M >= 4`: heavily L2-shrunk toward uniform on bounded simplex `w_k >= 0.05`, selected ONLY if it strictly beats `uniform_oof` in LOPO RMSE & concordance!).
+2. **Dual-Ruler Agreement Enforcement**:
+   - Once `state/lb_ruler.json` reaches `CALIBRATED`, `evaluate.py` evaluates every new candidate on BOTH the primary locked metric AND the Tight Local Ruler (`ruler_delta_vs_best > 0`), rejecting candidates with `RULER_DISAGREEMENT` so local gains maximize real online transfer.
+   - Also tracks `min_transferable_cv_gain` (CV-LB noise band) so you avoid wasting daily submission slots on gains smaller than the CV-LB residual noise floor!
+
+## 7. Submission Timeout Prevention Gate (`scripts/runtime_budget_check.py`)
 Never lose a medal to a Kaggle Notebook Timeout on hidden private test data!
 1. **Conservative Hidden-Test Projection**:
    $$\text{projected\_sec} = \text{fixed\_overhead\_sec} + \frac{\text{bench\_elapsed\_sec}}{\text{bench\_samples}} \times \text{expected\_hidden\_test\_rows} \times \text{hardware\_speed\_ratio}$$
@@ -56,7 +70,7 @@ Never lose a medal to a Kaggle Notebook Timeout on hidden private test data!
    - **Memory hygiene**: Wrap PyTorch inference in `torch.inference_mode()` (or `torch.no_grad()`), delete models & call `gc.collect(); torch.cuda.empty_cache()` between sequential models/folds.
    - **Soft Deadline Watchdog**: In multi-model ensembles, record `t_start = time.monotonic()` and check remaining budget before starting each secondary backbone/TTA pass; gracefully fall back to the completed primary backbone predictions if remaining time drops below a safe margin so a valid `submission.csv` is ALWAYS written!
 
-## 7. Single-Use 10% OOF Lockbox (`N >= 5000`)
+## 8. Single-Use 10% OOF Lockbox (`N >= 5000`)
 - Never inspect Lockbox scores during iteration.
 - Only after Graduation Checks 1–5 & `runtime_budget_verified` are ALL green (including Codex `final_graduation` `AUDIT_PASS`), run `check_graduation.py --open-lockbox` ONCE.
 - If Lockbox delta vs Anchor is `<= 0`, the loop overfit during search (`LOCKBOX_OVERFIT_REJECTED`). Accept the rejection honestly!

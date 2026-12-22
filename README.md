@@ -49,14 +49,18 @@
 2. **杜绝“谎报军情”与偷懒停机**：
    - `hooks/pre_tool_guard.py` 禁止 AGY 直接篡改已封存的 `locked/*` 以及机器账本 `registry/*.jsonl`、`state/loop_state.json`（`deny`）。
    - `hooks/stop_graduation_gate.py` 在活跃赛题会话中，未通过 6 条毕业门槛（或诚实预算熔断）并经由 `render_report.py` 输出机器原表前，驳回 AGY 提前停机。
-3. **少造轮子 + 微创手术原则 + 防过拟合四段验证 + 10% OOF 终审锁箱**：
+3. **少造轮子 + 不劣化与微创手术门禁 + 防过拟合四段验证 + 10% 锁箱**：
    - 公开 notebook 去标题逐 cell 盲审分级（`TIER_A/B/C`），优先利用公开权重**零训练重构本地真实 OOF**；严禁对无 OOF 黑盒调参。
+   - **不劣化硬门禁（每轮强制）**：严禁“拆东墙补西墙”——同时卡死 **最差折不劣化（`worst_fold_delta`）**、**5 分位预测切片不劣化（`Q1..Q5`）** 与 **Bootstrap 下行风险上限（`p_degrade ≤ 2.5%`）**；若某改动均值涨但局部劣化，强制凸阻尼衰减或回滚。
    - **微创手术门禁（`--surgical-mode`）**：自加模块与冲突行后处理必须克制、细腻、单变量——只动极少数高置信冲突行（默认 `modification_rate ≤ 5%`、外科胜率 `surgical_precision ≥ 70%`、Test/OOF 触发比例一致），**宁可少翻绝不误伤**。
    - 剥离所有公开魔法常数，所有参数走 **粗扫 → Nested CV 精搜 → ±5%/±10% 平台期与跨折方差检 → Leave-One-Out 消融** + Paired Bootstrap 95% CI（含 `--looks` Bonferroni 校正）+ 样本量 `≥ 5000` 自动切出 **10% 只读终审锁箱（Lockbox，毕业前仅开箱一次）**。
-4. **提交防超时硬门禁（`runtime_budget_check.py`）**：
+4. **线上探针紧致本地标尺（`lb_ruler.py`）**：
+   - 当已积累 `≥ 3` 次用户批准的线上提交 LB 记录后，将其视为探针，严格通过 **Leave-One-Probe-Out (LOPO) 交叉验证**（对比 `uniform_oof`、`mean_fold`、方差惩罚 LCB、对抗验证密度加权与强 L2 正则化分折加权，防反过拟合探针）在本地校准出最紧致的标尺 `state/lb_ruler.json` 与线上迁移噪声门槛 `min_transferable_cv_gain`；
+   - 校准生效后，`evaluate.py` 强制**双标尺一致门禁**——候选模型必须同时在主 CV 与紧致标尺上提升，尽可能保证本地提升能真实转化为线上提分。
+5. **提交防超时硬门禁（`runtime_budget_check.py`）**：
    - 结合隐藏测试集放大倍率与本地/Kaggle 硬件折算系数预测真实耗时，强制控制在 Kaggle 超时上限的 **70% 安全线以内**；
    - 静态扫描离线联网陷阱（`pip install` / 非离线 `from_pretrained`）、死循环、慢速 `.iterrows()`/`.apply(axis=1)` 与缺失 `torch.no_grad()`，不通过则直接拦截毕业与 `submit_kaggle.sh`。
-5. **可迁移 `tricks_vault/`（纯净空库起步）**：
+6. **可迁移 `tricks_vault/`（纯净空库起步）**：
    - 零预置水货模块；只有实战跑出真提升、通过平台期检验与 Codex 红队 `AUDIT_PASS` 的 trick，才能经由 `scripts/promote_trick.py` 沉淀入库（只存搜索空间，不存死参数），供未来新比赛反复复用。
 
 ---

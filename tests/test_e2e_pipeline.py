@@ -905,6 +905,262 @@ def test_runtime_timeout_gate(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_non_degradation_gate(tmp_root: pathlib.Path) -> None:
+    print("[TEST 11] Non-Degradation Gate (reject worst-fold & quantile-slice regressions; accept monotonic gain)...")
+    comp_dir = tmp_root / "nd_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "non-degrade-demo", "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv", "--metric", "rmse", "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(909)
+    n_train, n_test, n_folds = 2500, 500, 5
+    y_true = rng.normal(10.0, 2.0, size=n_train)
+    folds = np.arange(n_train) % n_folds
+
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n_train):
+            w.writerow([i, f"{y_true[i]:.8f}", int(folds[i])])
+
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n_train)
+    anchor_oof = y_true + noise
+    anchor_test = rng.normal(10.0, 2.2, size=n_test)
+
+    e0 = comp_dir / "experiments" / "exp_000_anchor"
+    e0.mkdir(parents=True, exist_ok=True)
+    np.save(e0 / "oof_pred.npy", anchor_oof)
+    np.save(e0 / "test_pred.npy", anchor_test)
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--test", str(e0 / "test_pred.npy"), "--skip-parity-for-anchor",
+    ]).returncode == 0
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--is-anchor",
+    ]).returncode == 0
+
+    p_idx = np.where(folds == 0)[0]
+
+    # Case A: "Rob Fold 4 to pay Folds 0..3" -> 4/5 folds win (80%), overall improves, BUT Fold 4 degrades sharply!
+    rob_oof = anchor_oof.copy()
+    rob_oof[folds != 4] = y_true[folds != 4] + 0.70 * noise[folds != 4]  # huge improvement on folds 0..3
+    rob_oof[folds == 4] = y_true[folds == 4] + 1.25 * noise[folds == 4]  # degrades fold 4 severely!
+
+    e1 = comp_dir / "experiments" / "exp_001_rob_fold4"
+    e1.mkdir(parents=True, exist_ok=True)
+    np.save(e1 / "oof_pred.npy", rob_oof)
+    np.save(e1 / "test_pred.npy", anchor_test)
+    np.save(e1 / "parity_val_indices.npy", p_idx)
+    np.save(e1 / "parity_val_pred.npy", rob_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_rob_fold4",
+        "--oof", str(e1 / "oof_pred.npy"), "--test", str(e1 / "test_pred.npy"),
+        "--parity-pred", str(e1 / "parity_val_pred.npy"), "--parity-idx", str(e1 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r1 = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_rob_fold4",
+        "--oof", str(e1 / "oof_pred.npy"), "--hypothesis", "Rob fold 4 to boost mean",
+    ])
+    assert r1.returncode == 0, r1.stderr
+    ev1 = json.loads(r1.stdout)
+    assert ev1["verdict"] == "REJECT", f"Worst-fold degradation must be REJECTED: {ev1}"
+    assert any("WORST_FOLD_DEGRADATION" in m for m in ev1["reject_reasons"])
+
+    # Case B: Quantile-slice regression -> improves Q1..Q4 across all 5 folds, BUT degrades Q5 (top 20%) severely!
+    slice_oof = anchor_oof.copy()
+    q80 = float(np.quantile(anchor_oof, 0.80))
+    hi_mask = anchor_oof >= q80
+    slice_oof[~hi_mask] = y_true[~hi_mask] + 0.85 * noise[~hi_mask]
+    slice_oof[hi_mask] = y_true[hi_mask] + 1.15 * noise[hi_mask]  # hurts top 20% slice >10% across all folds!
+
+    e2 = comp_dir / "experiments" / "exp_002_slice_degrade"
+    e2.mkdir(parents=True, exist_ok=True)
+    np.save(e2 / "oof_pred.npy", slice_oof)
+    np.save(e2 / "test_pred.npy", anchor_test)
+    np.save(e2 / "parity_val_indices.npy", p_idx)
+    np.save(e2 / "parity_val_pred.npy", slice_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_slice_degrade",
+        "--oof", str(e2 / "oof_pred.npy"), "--test", str(e2 / "test_pred.npy"),
+        "--parity-pred", str(e2 / "parity_val_pred.npy"), "--parity-idx", str(e2 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r2 = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_slice_degrade",
+        "--oof", str(e2 / "oof_pred.npy"), "--hypothesis", "Improve low slices while hurting Q5 tail",
+    ])
+    assert r2.returncode == 0, r2.stderr
+    ev2 = json.loads(r2.stdout)
+    assert ev2["verdict"] == "REJECT", f"Quantile-slice degradation must be REJECTED: {ev2}"
+    assert any("SLICE_DEGRADATION" in m for m in ev2["reject_reasons"])
+
+    # Case C: Uniform monotonic non-degrading improvement -> PASS!
+    mono_oof = y_true + 0.985 * noise
+    e3 = comp_dir / "experiments" / "exp_003_monotonic"
+    e3.mkdir(parents=True, exist_ok=True)
+    np.save(e3 / "oof_pred.npy", mono_oof)
+    np.save(e3 / "test_pred.npy", anchor_test)
+    np.save(e3 / "parity_val_indices.npy", p_idx)
+    np.save(e3 / "parity_val_pred.npy", mono_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_monotonic",
+        "--oof", str(e3 / "oof_pred.npy"), "--test", str(e3 / "test_pred.npy"),
+        "--parity-pred", str(e3 / "parity_val_pred.npy"), "--parity-idx", str(e3 / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r3 = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_monotonic",
+        "--oof", str(e3 / "oof_pred.npy"), "--hypothesis", "Uniform non-degrading gain",
+    ])
+    assert r3.returncode == 0, r3.stderr
+    ev3 = json.loads(r3.stdout)
+    assert ev3["non_degradation"]["passed"] is True
+    assert ev3["verdict"] == "VERIFIED_BEST", f"Monotonic gain should pass: {ev3}"
+    print("  -> PASS")
+
+
+def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
+    print("[TEST 12] Probe-Calibrated Tight Local Ruler (LOPO calibration & Dual-Ruler disagreement rejection)...")
+    comp_dir = tmp_root / "ruler_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "ruler-demo", "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv", "--metric", "rmse", "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(31415)
+    n_train, n_test, n_folds = 2000, 400, 5
+    y_true = rng.normal(10.0, 2.0, size=n_train)
+    folds = np.arange(n_train) % n_folds
+
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n_train):
+            w.writerow([i, f"{y_true[i]:.8f}", int(folds[i])])
+
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    # Simulate a temporal/regime shift competition where Public LB tracks Fold 4 much more tightly than Folds 0..3!
+    base_noise = rng.normal(0.0, 1.0, size=n_train)
+    anchor_test = rng.normal(10.0, 2.2, size=n_test)
+    p_idx = np.where(folds == 0)[0]
+
+    # Create 5 historical user-approved probes with varied Fold 0..3 vs Fold 4 quality,
+    # where true online LB = 0.85 * fold4_rmse + 0.15 * mean(folds 0..3) + tiny noise!
+    probe_specs = [
+        ("exp_000_anchor", 1.00, 1.00, True),
+        ("exp_001_probe1", 0.99, 0.96, False),
+        ("exp_002_probe2", 0.985, 0.92, False),
+        ("exp_003_probe3", 0.980, 0.87, False),
+        ("exp_004_probe4", 0.975, 0.82, False),
+    ]
+    for exp_id, scale_03, scale_4, is_anchor in probe_specs:
+        oof = y_true.copy()
+        oof[folds != 4] += scale_03 * base_noise[folds != 4]
+        oof[folds == 4] += scale_4 * base_noise[folds == 4]
+
+        ed = comp_dir / "experiments" / exp_id
+        ed.mkdir(parents=True, exist_ok=True)
+        np.save(ed / "oof_pred.npy", oof)
+        np.save(ed / "test_pred.npy", anchor_test)
+        v_cmd = [
+            sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", exp_id,
+            "--oof", str(ed / "oof_pred.npy"), "--test", str(ed / "test_pred.npy"),
+        ]
+        if is_anchor:
+            v_cmd.append("--skip-parity-for-anchor")
+        else:
+            np.save(ed / "parity_val_indices.npy", p_idx)
+            np.save(ed / "parity_val_pred.npy", oof[p_idx])
+            v_cmd += ["--parity-pred", str(ed / "parity_val_pred.npy"), "--parity-idx", str(ed / "parity_val_indices.npy")]
+        assert run(v_cmd).returncode == 0
+
+        e_cmd = [
+            sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", exp_id,
+            "--oof", str(ed / "oof_pred.npy"), "--hypothesis", f"Probe {exp_id}",
+        ]
+        if is_anchor:
+            e_cmd.append("--is-anchor")
+        assert run(e_cmd).returncode == 0
+
+        ev = json.loads((ed / "eval_report.json").read_text(encoding="utf-8"))
+        # If probe triggered suspicious_jump (>2% rel), promote cleanly via dry-run audit so best advances
+        if ev["verdict"] == "SUSPICIOUS_AUDIT_REQUIRED":
+            ap = ed / "audit.json"
+            assert run(["bash", str(SCRIPTS_DIR / "audit_codex.sh"), "--mode", "suspicious_jump", "--comp-dir", str(comp_dir), "--exp-id", exp_id, "--out", str(ap), "--dry-run"]).returncode == 0
+            assert run([sys.executable, str(SCRIPTS_DIR / "evaluate.py"), "--comp-dir", str(comp_dir), "--exp-id", exp_id, "--promote-audited", "--audit-json", str(ap)]).returncode == 0
+
+        f_scores = ev["fold_scores"]
+        true_lb = 0.85 * float(f_scores["4"]) + 0.15 * float(np.mean([float(f_scores[str(k)]) for k in range(4)])) + 0.02
+        r_lb = run([
+            sys.executable, str(SCRIPTS_DIR / "cv_lb_check.py"),
+            "--comp-dir", str(comp_dir), "--record-lb",
+            "--exp-id", exp_id, "--lb", f"{true_lb:.6f}",
+        ])
+        assert r_lb.returncode == 0, r_lb.stdout + r_lb.stderr
+
+    # Verify LOPO calibrated ruler picked regularized_fold_weighted with highest weight on Fold 4!
+    ruler_state = json.loads((comp_dir / "state" / "lb_ruler.json").read_text(encoding="utf-8"))
+    assert ruler_state["status"] == "CALIBRATED", ruler_state
+    assert ruler_state["n_probes"] == 5
+    assert ruler_state["concordance_rate"] >= 0.95
+    assert ruler_state["active_ruler"] == "regularized_fold_weighted", f"Expected regularized_fold_weighted, got {ruler_state}"
+    weights = ruler_state["fold_weights"]
+    assert weights[4] > weights[0], f"Fold 4 should carry highest calibrated weight: {weights}"
+
+    # Verify Dual-Ruler Disagreement Rejection:
+    # Construct a candidate where uniform CV improves (Folds 0..3 drop by -0.0020 each -> 4 * -0.0020 = -0.0080),
+    # while Fold 4 degrades by +0.0050 (so uniform sum -0.0030 < 0 improves raw CV,
+    # YET with Fold 4 carrying higher calibrated weight, the Tight Local Ruler degrades -> RULER_DISAGREEMENT!).
+    cand_oof = y_true.copy()
+    cand_oof[folds != 4] += 0.9735 * base_noise[folds != 4]
+    cand_oof[folds == 4] += 0.8250 * base_noise[folds == 4]
+
+    ed_bad = comp_dir / "experiments" / "exp_005_ruler_disagree"
+    ed_bad.mkdir(parents=True, exist_ok=True)
+    np.save(ed_bad / "oof_pred.npy", cand_oof)
+    np.save(ed_bad / "test_pred.npy", anchor_test)
+    np.save(ed_bad / "parity_val_indices.npy", p_idx)
+    np.save(ed_bad / "parity_val_pred.npy", cand_oof[p_idx])
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_005_ruler_disagree",
+        "--oof", str(ed_bad / "oof_pred.npy"), "--test", str(ed_bad / "test_pred.npy"),
+        "--parity-pred", str(ed_bad / "parity_val_pred.npy"), "--parity-idx", str(ed_bad / "parity_val_indices.npy"),
+    ]).returncode == 0
+    r_dis = run([
+        sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_005_ruler_disagree",
+        "--oof", str(ed_bad / "oof_pred.npy"), "--hypothesis", "Improves raw CV but hurts tight LB ruler",
+    ])
+    assert r_dis.returncode == 0, r_dis.stderr
+    ev_dis = json.loads(r_dis.stdout)
+    assert ev_dis["lb_ruler"]["active"] is True
+    assert ev_dis["verdict"] == "REJECT"
+    assert any("RULER_DISAGREEMENT" in m for m in ev_dis["reject_reasons"]), f"Expected RULER_DISAGREEMENT: {ev_dis}"
+
+    # Verify render_report includes Tight Local Ruler section cleanly
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0 and "Tight Local Ruler" in r_rep.stdout
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -928,8 +1184,10 @@ def main() -> int:
         test_lockbox_overfit_and_honest_stop(tmp_root)
         test_minimally_invasive_surgery_gate(tmp_root)
         test_runtime_timeout_gate(tmp_root)
+        test_non_degradation_gate(tmp_root)
+        test_probe_calibrated_lb_ruler(tmp_root)
 
-    print("\nALL 10 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 12 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

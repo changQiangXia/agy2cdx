@@ -88,15 +88,23 @@ def main() -> int:
             boot = be.get("bootstrap") or {}
             plat = be.get("plateau") or {}
             surg = be.get("surgical") or {}
+            nd = be.get("non_degradation") or {}
+            rl = be.get("lb_ruler") or {}
+            sl = nd.get("slice_check") or {}
             lines.extend([
                 f"## 2. Best Candidate Verification Details (`{best_id}`)",
                 "",
                 f"- **Delta vs Anchor**: `{fmt(be.get('delta_vs_anchor'))}` | **Fold Wins**: `{be.get('fold_wins', 'N/A')}/{be.get('n_folds', 'N/A')}` (`{be.get('fold_win_ratio', 'N/A')}`)",
                 f"- **Per-Fold Scores**: `{be.get('fold_scores')}` (std=`{fmt(be.get('fold_std'))}`)",
-                f"- **Paired Bootstrap CI**: `[{fmt(boot.get('ci_low'))}, {fmt(boot.get('ci_high'))}]` (`n_looks={boot.get('n_looks')}`, `significant={boot.get('significant_gain')}`)",
+                f"- **Paired Bootstrap CI**: `[{fmt(boot.get('ci_low'))}, {fmt(boot.get('ci_high'))}]` (`n_looks={boot.get('n_looks')}`, `p_degrade={fmt(boot.get('p_non_improve'), 4)}`, `significant={boot.get('significant_gain')}`)",
+                f"- **Non-Degradation Guard**: `passed={nd.get('passed', 'N/A')}`, `worst_fold_delta={fmt(nd.get('worst_fold_delta'))}`, `worst_slice_rel_drop={fmt(sl.get('worst_slice_rel_drop'), 4)}` (`degraded_slices={sl.get('degraded_count', 'N/A')}/{sl.get('n_slices', 'N/A')}`)",
                 f"- **Plateau Stability**: `passed={plat.get('passed')}`, `neighbor_pass_ratio={plat.get('neighbor_pass_ratio')}`, `max_fold_param_cv={plat.get('max_fold_param_cv')}`",
                 f"- **Surgical Restraint**: `mod_rate={surg.get('modification_rate', 'N/A')}`, `helped={surg.get('n_helped', 'N/A')}`, `hurt={surg.get('n_hurt', 'N/A')}`, `precision={surg.get('surgical_precision', 'N/A')}`, `collateral_dmg={surg.get('collateral_damage_rate', 'N/A')}`, `test/oof_mod_ratio={surg.get('test_oof_mod_rate_ratio', 'N/A')}`",
             ])
+            if rl.get("active"):
+                lines.append(
+                    f"- **Tight Probe-Calibrated Ruler**: `ruler={rl.get('ruler_name')}`, `ruler_delta={fmt(rl.get('ruler_delta_vs_best'))}`, `clears_lb_transfer_noise={rl.get('clears_lb_transfer_noise')}`, `diag_pred_lb={fmt(rl.get('diagnostic_predicted_lb'))} ± {fmt(rl.get('diagnostic_lb_band_plus_minus'))}`"
+                )
         if best_ver_p.exists():
             bv = cio.load_json(best_ver_p)
             par = (bv.get("checks") or {}).get("inference_parity") or {}
@@ -145,19 +153,29 @@ def main() -> int:
         lines.append("| - | *(none)* | - | - | - | - | - | - | - | - |")
     lines.append("")
 
-    # CV-LB Anchor table
-    if anchors:
+    # CV-LB Anchor & Tight Local Ruler Calibration section
+    ruler_p = comp_dir / "state" / "lb_ruler.json"
+    if anchors or ruler_p.exists():
         lines.extend([
-            "## 4. CV-LB Anchors (User-Approved Submissions Only)",
+            "## 4. CV-LB Probes & Tight Local Ruler Calibration",
             "",
-            "| Timestamp | Exp ID | Local CV | Public LB | Status |",
-            "| :--- | :--- | :--- | :--- | :--- |",
         ])
-        for a in anchors:
+        if ruler_p.exists():
+            rs = cio.load_json(ruler_p)
             lines.append(
-                f"| `{a.get('timestamp_utc', '')[:19]}` | `{a.get('exp_id')}` | `{fmt(a.get('local_cv'))}` | `{fmt(a.get('public_lb'))}` | `{a.get('status')}` |"
+                f"- **Ruler Status**: `{rs.get('status')}` | **Active Ruler**: `{rs.get('active_ruler')}` | **Probes**: `{rs.get('n_probes')}` | **LOPO Concordance**: `{rs.get('concordance_rate', 'N/A')}` | **Kendall τ**: `{rs.get('kendall_tau', 'N/A')}` | **LOPO RMSE**: `{rs.get('lopo_residual_rmse', 'N/A')}` | **Min Transferable CV Gain**: `{rs.get('min_transferable_cv_gain', 'N/A')}`"
             )
-        lines.append("")
+            lines.append("")
+        if anchors:
+            lines.extend([
+                "| Timestamp | Exp ID | Local CV | Public LB | Status |",
+                "| :--- | :--- | :--- | :--- | :--- |",
+            ])
+            for a in anchors:
+                lines.append(
+                    f"| `{a.get('timestamp_utc', '')[:19]}` | `{a.get('exp_id')}` | `{fmt(a.get('local_cv'))}` | `{fmt(a.get('public_lb'))}` | `{a.get('status')}` |"
+                )
+            lines.append("")
 
     # Submission readiness section
     if grad_status == "GRADUATION_PASS" and best_id:

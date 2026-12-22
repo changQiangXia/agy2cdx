@@ -40,6 +40,24 @@
     "max_test_oof_mod_ratio": 2.50,
     "min_modified_rows_for_precision": 5
   },
+  "non_degradation": {
+    "enforce_worst_fold_guard": true,
+    "max_worst_fold_rel_drop": 0.002,
+    "max_worst_fold_to_gain_ratio": 0.50,
+    "enforce_slice_guard": true,
+    "n_quantile_slices": 5,
+    "max_slice_rel_drop": 0.015,
+    "max_degraded_slices_ratio": 0.40,
+    "max_bootstrap_p_degrade": 0.025
+  },
+  "lb_ruler": {
+    "min_probes_to_calibrate": 3,
+    "min_probes_for_fold_weights": 4,
+    "fold_weight_l2_reg": 0.50,
+    "min_fold_weight": 0.05,
+    "require_dual_agreement": true,
+    "transfer_noise_multiplier": 1.25
+  },
   "runtime_budget": {
     "kaggle_timeout_limit_sec": 32400,
     "safety_margin_ratio": 0.70,

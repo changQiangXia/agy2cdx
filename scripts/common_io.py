@@ -319,3 +319,145 @@ def surgical_diagnostics(
             else:
                 out["test_oof_mod_rate_ratio"] = 1.0 if test_mod_rate <= 1e-9 else float("inf")
     return out
+
+
+def slice_non_degradation(
+    y_true: np.ndarray,
+    base_oof: np.ndarray,
+    cand_oof: np.ndarray,
+    metric_fn: Callable[[Sequence[float], Sequence[float]], float],
+    higher_is_better: bool,
+    n_slices: int = 5,
+    max_slice_rel_drop: float = 0.015,
+    max_degraded_slices_ratio: float = 0.40,
+) -> Dict[str, Any]:
+    """Evaluate signed improvement across baseline prediction quantile slices to catch subgroup/tail degradation."""
+    y = np.asarray(y_true, dtype=np.float64).reshape(-1)
+    b = np.asarray(base_oof, dtype=np.float64).reshape(-1)
+    c = np.asarray(cand_oof, dtype=np.float64).reshape(-1)
+    n = len(y)
+    if n < n_slices * 10:
+        return {"evaluated": False, "passed": True, "reason": "too_few_samples_for_slicing"}
+
+    edges = np.quantile(b, np.linspace(0.0, 1.0, n_slices + 1))
+    slices: List[Dict[str, Any]] = []
+    degraded_count = 0
+    severe_drops: List[Dict[str, Any]] = []
+
+    for s in range(n_slices):
+        lo, hi = edges[s], edges[s + 1]
+        mask = (b >= lo) & (b <= hi if s == n_slices - 1 else b < hi)
+        if int(np.sum(mask)) < 5:
+            continue
+        ys, bs, cs = y[mask], b[mask], c[mask]
+        used_fallback = False
+        try:
+            b_sc = float(metric_fn(ys, bs))
+            c_sc = float(metric_fn(ys, cs))
+            delta = signed_delta(c_sc, b_sc, higher_is_better)
+        except Exception:
+            # Fallback for single-class slices under ROC AUC / F1: compare mean absolute error (lower better)
+            used_fallback = True
+            b_sc = float(np.mean(np.abs(ys - bs)))
+            c_sc = float(np.mean(np.abs(ys - cs)))
+            delta = b_sc - c_sc
+
+        rel_drop = (-delta) / max(abs(b_sc), 1e-6) if delta < 0.0 else 0.0
+        is_degraded = delta < -1e-9
+        if is_degraded:
+            degraded_count += 1
+        rec = {
+            "slice": f"Q{s + 1}",
+            "n": int(np.sum(mask)),
+            "base_score": round(b_sc, 6),
+            "cand_score": round(c_sc, 6),
+            "signed_delta": round(delta, 6),
+            "rel_drop": round(rel_drop, 6),
+            "fallback_mae": used_fallback,
+        }
+        slices.append(rec)
+        if rel_drop > max_slice_rel_drop:
+            severe_drops.append(rec)
+
+    n_eval = max(1, len(slices))
+    degraded_ratio = degraded_count / float(n_eval)
+    worst_delta = min((s["signed_delta"] for s in slices), default=0.0)
+    worst_rel_drop = max((s["rel_drop"] for s in slices), default=0.0)
+    passed = (len(severe_drops) == 0) and (degraded_ratio <= max_degraded_slices_ratio)
+    return {
+        "evaluated": True,
+        "n_slices": len(slices),
+        "degraded_count": degraded_count,
+        "degraded_ratio": round(degraded_ratio, 4),
+        "worst_slice_delta": round(worst_delta, 6),
+        "worst_slice_rel_drop": round(worst_rel_drop, 6),
+        "max_slice_rel_drop": max_slice_rel_drop,
+        "max_degraded_slices_ratio": max_degraded_slices_ratio,
+        "severe_drops": severe_drops,
+        "slices": slices,
+        "passed": passed,
+    }
+
+
+def kendall_tau_concordance(x: Sequence[float], y: Sequence[float]) -> Dict[str, float]:
+    """Compute Kendall's tau-b and pairwise directional concordance rate (pure stdlib/NumPy)."""
+    n = len(x)
+    if n < 2:
+        return {"kendall_tau": 0.0, "concordance_rate": 0.0, "n_pairs": 0}
+    conc = 0
+    disc = 0
+    ties_x = 0
+    ties_y = 0
+    total = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = float(x[i]) - float(x[j])
+            dy = float(y[i]) - float(y[j])
+            if abs(dx) < 1e-12 and abs(dy) < 1e-12:
+                continue
+            total += 1
+            if abs(dx) < 1e-12:
+                ties_x += 1
+            elif abs(dy) < 1e-12:
+                ties_y += 1
+            elif dx * dy > 0:
+                conc += 1
+            else:
+                disc += 1
+    denom = math.sqrt(max(1.0, (conc + disc + ties_x) * (conc + disc + ties_y)))
+    tau = (conc - disc) / denom if (conc + disc) > 0 else 0.0
+    rate = conc / float(max(1, conc + disc))
+    return {
+        "kendall_tau": round(float(tau), 6),
+        "concordance_rate": round(float(rate), 6),
+        "concordant_pairs": conc,
+        "discordant_pairs": disc,
+        "n_pairs": conc + disc,
+    }
+
+
+def spearman_rho(x: Sequence[float], y: Sequence[float]) -> float:
+    ax = np.asarray(x, dtype=np.float64)
+    ay = np.asarray(y, dtype=np.float64)
+    if len(ax) < 2:
+        return 0.0
+
+    def _ranks(a: np.ndarray) -> np.ndarray:
+        order = np.argsort(a)
+        ranks = np.empty(len(a), dtype=np.float64)
+        i = 0
+        while i < len(a):
+            j = i
+            while j + 1 < len(a) and abs(a[order[j + 1]] - a[order[i]]) < 1e-12:
+                j += 1
+            avg = (i + j) / 2.0 + 1.0
+            for k in range(i, j + 1):
+                ranks[order[k]] = avg
+            i = j + 1
+        return ranks
+
+    rx = _ranks(ax)
+    ry = _ranks(ay)
+    if float(np.std(rx)) < 1e-12 or float(np.std(ry)) < 1e-12:
+        return 0.0
+    return round(float(np.corrcoef(rx, ry)[0, 1]), 6)

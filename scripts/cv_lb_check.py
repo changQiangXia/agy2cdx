@@ -22,6 +22,7 @@ from typing import Any, Dict, List
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import common_io as cio  # noqa: E402
+import lb_ruler as lbr  # noqa: E402
 
 
 def analyze_alignment(anchors: List[Dict[str, Any]], higher_is_better: bool, tol: float = 1e-5) -> Dict[str, Any]:
@@ -127,6 +128,18 @@ def main() -> int:
         state["circuit_breaker_status"] = "CV_BROKEN"
         state["report_rendered_for_latest_state"] = False
         cio.save_json(state_path, state)
+
+    # Auto-calibrate Tight Local Ruler whenever enough user-approved LB probes exist
+    if args.record_lb and not result["cv_broken"]:
+        ruler_res = lbr.calibrate(comp_dir)
+        result["lb_ruler_calibration"] = {
+            "status": ruler_res.get("status"),
+            "n_probes": ruler_res.get("n_probes"),
+            "active_ruler": ruler_res.get("active_ruler"),
+            "concordance_rate": ruler_res.get("concordance_rate"),
+            "lopo_residual_rmse": ruler_res.get("lopo_residual_rmse"),
+            "min_transferable_cv_gain": ruler_res.get("min_transferable_cv_gain"),
+        }
 
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 1 if result["cv_broken"] else 0

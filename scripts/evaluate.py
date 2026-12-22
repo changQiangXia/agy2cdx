@@ -33,6 +33,7 @@ import numpy as np
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import common_io as cio  # noqa: E402
+import lb_ruler as lbr  # noqa: E402
 
 
 def promote_audited(comp_dir: pathlib.Path, exp_id: str, audit_json_path: pathlib.Path) -> int:
@@ -310,6 +311,91 @@ def main() -> int:
     surgical_info["passed"] = len(surgical_failures) == 0
     surgical_info["failures"] = surgical_failures
 
+    # Non-Degradation Gate (Zero Worst-Fold Regression + Quantile Slice Guard + Bootstrap Downside Cap)
+    nd_cfg = cfg.get("non_degradation", {})
+    worst_fold_delta = min(fold_deltas.values()) if fold_deltas else 0.0
+    max_wf_rel = float(nd_cfg.get("max_worst_fold_rel_drop", 0.002))
+    max_wf_ratio = float(nd_cfg.get("max_worst_fold_to_gain_ratio", 0.50))
+    allowed_fold_drop = min(max_wf_rel * max(abs(best_cv), 1e-6), max_wf_ratio * max(delta_vs_best, 0.0)) if delta_vs_best > 0 else 0.0
+
+    nd_failures: List[str] = []
+    if bool(nd_cfg.get("enforce_worst_fold_guard", True)) and delta_vs_best > 0:
+        if worst_fold_delta < -allowed_fold_drop - 1e-12:
+            nd_failures.append(
+                f"WORST_FOLD_DEGRADATION: worst_fold_delta={worst_fold_delta:.6g} < -allowed_drop ({-allowed_fold_drop:.6g})"
+            )
+
+    slice_info = cio.slice_non_degradation(
+        y_true=y_s,
+        base_oof=best_oof[search_idx],
+        cand_oof=p_s,
+        metric_fn=metric_mod.compute_metric,
+        higher_is_better=higher_is_better,
+        n_slices=int(nd_cfg.get("n_quantile_slices", 5)),
+        max_slice_rel_drop=float(nd_cfg.get("max_slice_rel_drop", 0.015)),
+        max_degraded_slices_ratio=float(nd_cfg.get("max_degraded_slices_ratio", 0.40)),
+    )
+    if bool(nd_cfg.get("enforce_slice_guard", True)) and slice_info.get("evaluated") and not slice_info.get("passed", True):
+        nd_failures.append(
+            f"SLICE_DEGRADATION: worst_slice_rel_drop={slice_info.get('worst_slice_rel_drop')}, degraded_ratio={slice_info.get('degraded_ratio')}"
+        )
+
+    max_p_deg = float(nd_cfg.get("max_bootstrap_p_degrade", 0.025))
+    if delta_vs_best > 0 and float(bootstrap.get("p_non_improve", 1.0)) > max_p_deg:
+        nd_failures.append(
+            f"DOWNSIDE_RISK_TOO_HIGH: bootstrap p_non_improve={bootstrap['p_non_improve']:.4f} > {max_p_deg}"
+        )
+
+    non_degradation_info = {
+        "worst_fold_delta": round(worst_fold_delta, 6),
+        "allowed_fold_drop": round(allowed_fold_drop, 6),
+        "slice_check": slice_info,
+        "bootstrap_p_degrade": bootstrap.get("p_non_improve"),
+        "passed": len(nd_failures) == 0,
+        "failures": nd_failures,
+    }
+
+    # Probe-Calibrated Tight Local Ruler Dual-Agreement Check (when state/lb_ruler.json is CALIBRATED)
+    ruler_path = comp_dir / "state" / "lb_ruler.json"
+    ruler_cfg = cfg.get("lb_ruler", {})
+    ruler_eval: Dict[str, Any] = {"active": False, "passed": True}
+    ruler_failures: List[str] = []
+    if ruler_path.exists():
+        ruler_state = cio.load_json(ruler_path)
+        if ruler_state.get("status") == "CALIBRATED":
+            dw_path = comp_dir / "locked" / "test_density_weights.npy"
+            dw_s = cio.load_array(dw_path)[search_idx] if dw_path.exists() else None
+            best_fold_std = float(np.std(list(best_fold_scores.values())))
+            cand_r = lbr.score_with_ruler(
+                ruler_state, overall_cv, fold_scores, fold_std, higher_is_better,
+                y_s=y_s, p_s=p_s, density_weights_s=dw_s, metric_mod=metric_mod,
+            )
+            base_r = lbr.score_with_ruler(
+                ruler_state, best_cv, best_fold_scores, best_fold_std, higher_is_better,
+                y_s=y_s, p_s=best_oof[search_idx], density_weights_s=dw_s, metric_mod=metric_mod,
+            )
+            r_delta = cio.signed_delta(cand_r["ruler_score"], base_r["ruler_score"], higher_is_better)
+            min_transfer = float(ruler_state.get("min_transferable_cv_gain", 0.0))
+            clears_noise = bool(r_delta > 0 and delta_vs_best >= min_transfer)
+            dual_ok = r_delta > float(plat_cfg.get("min_abs_gain", 1e-6))
+            if bool(ruler_cfg.get("require_dual_agreement", True)) and not dual_ok:
+                ruler_failures.append(
+                    f"RULER_DISAGREEMENT: tight_ruler ({cand_r['ruler_name']}) delta={r_delta:.6g} <= 0 (online transfer risk)"
+                )
+            ruler_eval = {
+                "active": True,
+                "ruler_name": cand_r["ruler_name"],
+                "base_ruler_score": base_r["ruler_score"],
+                "cand_ruler_score": cand_r["ruler_score"],
+                "ruler_delta_vs_best": round(r_delta, 6),
+                "diagnostic_predicted_lb": cand_r["diagnostic_predicted_lb"],
+                "diagnostic_lb_band_plus_minus": cand_r["diagnostic_lb_band_plus_minus"],
+                "min_transferable_cv_gain": min_transfer,
+                "clears_lb_transfer_noise": clears_noise,
+                "passed": len(ruler_failures) == 0,
+                "failures": ruler_failures,
+            }
+
     # Suspicious Jump Circuit Breaker
     rel_thr = float(sanity_cfg.get("suspicious_jump_rel_threshold", 0.02))
     hist_mult = float(sanity_cfg.get("suspicious_jump_history_mult", 3.0))
@@ -342,6 +428,10 @@ def main() -> int:
         reject_reasons.append(f"plateau_failed ({plateau_info})")
     if surgical_failures:
         reject_reasons.extend(surgical_failures)
+    if nd_failures:
+        reject_reasons.extend(nd_failures)
+    if ruler_failures:
+        reject_reasons.extend(ruler_failures)
 
     if reject_reasons:
         verdict = "REJECT"
@@ -376,6 +466,8 @@ def main() -> int:
         "bootstrap": bootstrap,
         "plateau": plateau_info,
         "surgical": surgical_info,
+        "non_degradation": non_degradation_info,
+        "lb_ruler": ruler_eval,
         "suspicious_jump": suspicious_jump,
         "suspicious_reasons": suspicious_reasons,
         "reject_reasons": reject_reasons,
