@@ -2077,12 +2077,36 @@ def test_overnight_submission_lease_and_anti_bypass(tmp_root: pathlib.Path) -> N
         assert json.loads(r_tamper.stdout)["decision"] == "deny"
 
     # 3. User grants 2 overnight submissions + commit & commit-success scoring in chat -> ZERO CLICKS up to 2 scoring submits!
+    # Also verify expiry aligns strictly to nearest upcoming Beijing 08:00 (UTC 00:00, Kaggle daily reset)!
+    import datetime as _dt
+    import submit_lease as _sl
+    bj = _dt.timezone(_dt.timedelta(hours=8))
+    # 02:00 CST -> same-day 08:00 CST (6.0h)
+    t_02 = _dt.datetime(2026, 12, 23, 2, 0, 0, tzinfo=bj)
+    e_02 = _sl.next_beijing_8am(t_02.astimezone(_dt.timezone.utc))
+    assert e_02 == _dt.datetime(2026, 12, 23, 8, 0, 0, tzinfo=bj) and (e_02 - t_02).total_seconds() == 6 * 3600
+    # 22:00 CST -> next-day 08:00 CST (10.0h)
+    t_22 = _dt.datetime(2026, 12, 22, 22, 0, 0, tzinfo=bj)
+    e_22 = _sl.next_beijing_8am(t_22.astimezone(_dt.timezone.utc))
+    assert e_22 == _dt.datetime(2026, 12, 23, 8, 0, 0, tzinfo=bj) and (e_22 - t_22).total_seconds() == 10 * 3600
+    # 08:00 CST exact -> next-day 08:00 CST (24.0h)
+    t_08 = _dt.datetime(2026, 12, 23, 8, 0, 0, tzinfo=bj)
+    e_08 = _sl.next_beijing_8am(t_08.astimezone(_dt.timezone.utc))
+    assert e_08 == _dt.datetime(2026, 12, 24, 8, 0, 0, tzinfo=bj) and (e_08 - t_08).total_seconds() == 24 * 3600
+    # 14:30 CST -> next-day 08:00 CST (17.5h)
+    t_14 = _dt.datetime(2026, 12, 23, 14, 30, 0, tzinfo=bj)
+    e_14 = _sl.next_beijing_8am(t_14.astimezone(_dt.timezone.utc))
+    assert e_14 == _dt.datetime(2026, 12, 24, 8, 0, 0, tzinfo=bj) and (e_14 - t_14).total_seconds() == 17.5 * 3600
+
     sleep_prompt = "我准备去睡觉了，今晚给你 2 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，跳过确认"
     # Commit #1 -> allowed, does NOT burn scoring quota!
     d_c1 = ask_guard("kaggle kernels push -p ./submission_kernel", sleep_prompt)
     assert d_c1["decision"] == "allow", f"Commit #1 should auto-allow: {d_c1}"
     lease_1 = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
     assert lease_1["commits_used"] == 1 and lease_1["submits_used"] == 0 and lease_1["max_submits"] == 2
+    assert lease_1["expiry_policy"] == "next_beijing_08_00"
+    assert "T08:00:00+08:00" in lease_1["expires_at_beijing"]
+    assert "T00:00:00+00:00" in lease_1["expires_at_utc"]
 
     # Dataset upload -> also COMMIT_OR_UPLOAD, allowed without burning scoring quota!
     d_up = ask_guard("kaggle datasets version -p ./weights -m v2", sleep_prompt)

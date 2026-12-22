@@ -14,17 +14,20 @@ zero-silent-submission safety:
       * `allow_commit` & `commits_used` / `max_commits` (kernel push & dataset
         uploads do NOT consume scoring quota!)
       * `allow_scoring` (whether commit-success scoring submits auto-allow)
-      * `expires_at_utc` (default 12h TTL so forgotten leases never stay open)
+      * `expires_at_utc` / `expires_at_beijing` (defaults to the nearest upcoming
+        Beijing Time 08:00 / UTC 00:00 — exact Kaggle daily quota reset! E.g. if
+        granted at 02:00 CST, expires in 6 hours at 08:00 CST so it NEVER burns
+        next day's freshly reset quota while the user is still asleep)
   - `state/submit_lease.json` is protected against direct LLM `write_file` /
     `edit_file` / shell tampering by `hooks/pre_tool_guard.py`.
 
 Zero third-party dependencies (Python stdlib only).
 
 Usage:
-  Grant overnight quota (e.g. 3 submissions, 12h valid, commit + scoring allowed):
-    python3 scripts/submit_lease.py --comp-dir DIR --grant --max-submits 3 --ttl-hours 12
+  Grant overnight quota (default expires at nearest Beijing 08:00 / Kaggle reset):
+    python3 scripts/submit_lease.py --comp-dir DIR --grant --max-submits 3
   Grant commit-only (allow kernel push & dataset upload, still ask before scoring):
-    python3 scripts/submit_lease.py --comp-dir DIR --grant --commit-only --max-commits 10 --ttl-hours 12
+    python3 scripts/submit_lease.py --comp-dir DIR --grant --commit-only --max-commits 10
   Check remaining quota:
     python3 scripts/submit_lease.py --comp-dir DIR --status
   Revoke immediately:
@@ -38,7 +41,21 @@ import datetime
 import json
 import pathlib
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
+BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def next_beijing_8am(now_utc: Optional[datetime.datetime] = None) -> datetime.datetime:
+    """Return the nearest strictly upcoming 08:00:00 Asia/Shanghai (UTC+8) == Kaggle 00:00 UTC reset."""
+    now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    now_bj = now.astimezone(BEIJING_TZ)
+    target = now_bj.replace(hour=8, minute=0, second=0, microsecond=0)
+    if target <= now_bj:
+        target += datetime.timedelta(days=1)
+    return target
 
 
 def load_lease(comp_dir: pathlib.Path) -> Dict[str, Any]:
@@ -69,12 +86,14 @@ def evaluate_lease_status(lease: Dict[str, Any]) -> Dict[str, Any]:
         }
     exp_raw = lease.get("expires_at_utc")
     expired = False
+    remaining_hours = 0.0
     if exp_raw:
         try:
             exp_dt = datetime.datetime.fromisoformat(str(exp_raw))
             if exp_dt.tzinfo is None:
                 exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
             expired = now >= exp_dt
+            remaining_hours = max(0.0, round((exp_dt - now).total_seconds() / 3600.0, 2))
         except Exception:
             expired = True
 
@@ -99,6 +118,7 @@ def evaluate_lease_status(lease: Dict[str, Any]) -> Dict[str, Any]:
         **lease,
         "status": status,
         "effective_active": eff_active,
+        "remaining_hours": remaining_hours,
         "remaining_submits": rem_sub,
         "remaining_commits": rem_com,
     }
@@ -116,7 +136,7 @@ def main() -> int:
 
     parser.add_argument("--max-submits", type=int, default=1, help="Max scoring submissions allowed (1..10, default 1)")
     parser.add_argument("--max-commits", type=int, default=0, help="Max kernel commits / dataset uploads allowed (default max(4*max_submits, 12))")
-    parser.add_argument("--ttl-hours", type=float, default=12.0, help="Lease expiration window in hours (default 12.0, max 48.0)")
+    parser.add_argument("--ttl-hours", type=float, default=0.0, help="Optional shorter cap in hours; default 0 = expire at nearest Beijing 08:00 (Kaggle UTC 00:00 reset)")
     parser.add_argument("--commit-only", action="store_true", help="Allow kernel commit & dataset upload only; still ask before scoring submission")
     parser.add_argument("--note", default="", help="Optional user note explaining the granted quota")
     args = parser.parse_args()
@@ -137,14 +157,22 @@ def main() -> int:
         print(json.dumps(cur, indent=2, ensure_ascii=False))
         return 0
 
-    # --grant
-    ttl_h = max(0.25, min(48.0, float(args.ttl_hours)))
+    # --grant (default expiry: nearest upcoming Beijing 08:00 / Kaggle daily reset)
     allow_scoring = not bool(args.commit_only)
     max_submits = 0 if not allow_scoring else max(1, min(10, int(args.max_submits)))
     max_commits = int(args.max_commits) if int(args.max_commits) > 0 else max(max_submits * 4, 12)
 
     now = datetime.datetime.now(datetime.timezone.utc)
-    expires = now + datetime.timedelta(hours=ttl_h)
+    reset_bj = next_beijing_8am(now)
+    reset_utc = reset_bj.astimezone(datetime.timezone.utc)
+    if float(args.ttl_hours) > 0.0:
+        custom_exp = now + datetime.timedelta(hours=max(0.1, float(args.ttl_hours)))
+        # Never cross Beijing 08:00 Kaggle daily reset accidentally
+        expires = min(custom_exp, reset_utc)
+    else:
+        expires = reset_utc
+    expires_bj = expires.astimezone(BEIJING_TZ)
+    ttl_h = round((expires - now).total_seconds() / 3600.0, 3)
 
     lease = {
         "active": True,
@@ -152,6 +180,8 @@ def main() -> int:
         "granted_by": "submit_lease_cli",
         "granted_at_utc": now.isoformat(),
         "expires_at_utc": expires.isoformat(),
+        "expires_at_beijing": expires_bj.isoformat(),
+        "expiry_policy": "next_beijing_08_00",
         "ttl_hours": ttl_h,
         "allow_commit": True,
         "allow_scoring": allow_scoring,
@@ -159,7 +189,7 @@ def main() -> int:
         "submits_used": 0,
         "max_commits": max_commits,
         "commits_used": 0,
-        "note": args.note or ("commit-only lease" if args.commit_only else f"overnight/batch lease ({max_submits} scoring submits)"),
+        "note": args.note or ("commit-only lease" if args.commit_only else f"overnight/batch lease ({max_submits} scoring submits, until {expires_bj.strftime('%Y-%m-%d %H:%M CST')})"),
         "history": [],
     }
     save_lease(comp_dir, lease)

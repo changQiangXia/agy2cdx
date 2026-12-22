@@ -344,6 +344,21 @@ def _load_active_lease(comp_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
     return lease
 
 
+BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def next_beijing_8am(now_utc: Optional[datetime.datetime] = None) -> datetime.datetime:
+    """Return the nearest strictly upcoming 08:00:00 Asia/Shanghai (UTC+8) == Kaggle 00:00 UTC reset."""
+    now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    now_bj = now.astimezone(BEIJING_TZ)
+    target = now_bj.replace(hour=8, minute=0, second=0, microsecond=0)
+    if target <= now_bj:
+        target += datetime.timedelta(days=1)
+    return target
+
+
 def _save_lease(comp_dir: pathlib.Path, lease: Dict[str, Any]) -> None:
     p = comp_dir / "state" / "submit_lease.json"
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -426,6 +441,9 @@ def _try_authorize_via_lease(
             )
             if can_mint:
                 now = datetime.datetime.now(datetime.timezone.utc)
+                expires_bj = next_beijing_8am(now)
+                expires_utc = expires_bj.astimezone(datetime.timezone.utc)
+                ttl_h = round((expires_utc - now).total_seconds() / 3600.0, 3)
                 max_sub = int(auth["max_submits"]) if auth["allow_scoring"] else 0
                 max_com = max(max_sub * 4, 12)
                 lease = {
@@ -433,8 +451,10 @@ def _try_authorize_via_lease(
                     "status": "ACTIVE",
                     "granted_by": "host_verified_user_prompt",
                     "granted_at_utc": now.isoformat(),
-                    "expires_at_utc": (now + datetime.timedelta(hours=12)).isoformat(),
-                    "ttl_hours": 12.0,
+                    "expires_at_utc": expires_utc.isoformat(),
+                    "expires_at_beijing": expires_bj.isoformat(),
+                    "expiry_policy": "next_beijing_08_00",
+                    "ttl_hours": ttl_h,
                     "allow_commit": bool(auth["allow_commit"]),
                     "allow_scoring": bool(auth["allow_scoring"]),
                     "max_submits": max_sub,
@@ -470,12 +490,13 @@ def _try_authorize_via_lease(
         _save_lease(comp_dir, lease)
 
     rem_sub_now = max(0, int(lease.get("max_submits", 0)) - int(lease.get("submits_used", 0))) if lease.get("allow_scoring") else 0
+    exp_bj_str = str(lease.get("expires_at_beijing") or lease.get("expires_at_utc") or "")
     return {
         "decision": "allow",
         "reason": (
             f"AGY2CDX SUBMIT LEASE ({action_kind}): Allowed under active user-authorized lease "
             f"(scoring used={lease.get('submits_used', 0)}/{lease.get('max_submits', 0)}, remaining={rem_sub_now}; "
-            f"commits used={lease.get('commits_used', 0)}/{lease.get('max_commits', 0)})."
+            f"commits used={lease.get('commits_used', 0)}/{lease.get('max_commits', 0)}; expires={exp_bj_str})."
         ),
     }
 
