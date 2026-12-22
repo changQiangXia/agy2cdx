@@ -34,17 +34,29 @@ chmod +x "${REPO_ROOT}"/scripts/*.sh "${REPO_ROOT}"/scripts/*.py "${REPO_ROOT}"/
 
 mkdir -p "$(dirname "${TARGET_DIR}")"
 
-if [[ -L "${TARGET_DIR}" || -e "${TARGET_DIR}" ]]; then
-  echo "[agy2cdx] Removing existing target at ${TARGET_DIR}"
-  rm -rf "${TARGET_DIR}"
+# Guard: if REPO_ROOT is already TARGET_DIR (cloned in-place) or TARGET_DIR already symlinks to REPO_ROOT,
+# NEVER run `rm -rf "${TARGET_DIR}"`!
+RESOLVED_REPO="$(cd "${REPO_ROOT}" && pwd -P)"
+RESOLVED_TARGET=""
+if [[ -e "${TARGET_DIR}" ]]; then
+  RESOLVED_TARGET="$(cd "${TARGET_DIR}" && pwd -P || true)"
 fi
 
-if [[ "${COPY_MODE}" -eq 1 ]]; then
-  cp -R "${REPO_ROOT}" "${TARGET_DIR}"
-  echo "[agy2cdx] Copied skill to ${TARGET_DIR}"
+if [[ -n "${RESOLVED_TARGET}" && "${RESOLVED_REPO}" == "${RESOLVED_TARGET}" ]]; then
+  echo "[agy2cdx] Already installed at ${TARGET_DIR} (-> ${RESOLVED_REPO}); permissions refreshed safely."
 else
-  ln -s "${REPO_ROOT}" "${TARGET_DIR}"
-  echo "[agy2cdx] Symlinked skill ${REPO_ROOT} -> ${TARGET_DIR}"
+  if [[ -L "${TARGET_DIR}" || -e "${TARGET_DIR}" ]]; then
+    echo "[agy2cdx] Removing existing target at ${TARGET_DIR}"
+    rm -rf "${TARGET_DIR}"
+  fi
+
+  if [[ "${COPY_MODE}" -eq 1 ]]; then
+    cp -R "${REPO_ROOT}" "${TARGET_DIR}"
+    echo "[agy2cdx] Copied skill to ${TARGET_DIR}"
+  else
+    ln -s "${REPO_ROOT}" "${TARGET_DIR}"
+    echo "[agy2cdx] Symlinked skill ${REPO_ROOT} -> ${TARGET_DIR}"
+  fi
 fi
 
 echo "[agy2cdx] Skill installed! Verify SKILL.md:"
