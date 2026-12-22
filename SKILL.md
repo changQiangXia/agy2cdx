@@ -26,9 +26,10 @@ description: >-
    - **Refine Existing Approaches, Don't Reinvent or Over-Clever (已有做法做细腻，不造轮子不弄巧成拙；改不好就原封不动明哲保身)**: Prefer refining proven mechanisms already present in strong public notebooks over inventing complex replacements from scratch. Default to **keeping the original untouched**: any refinement that fails even ONE gate (or fails the 10% Lockbox) is automatically rolled back to the intact safe baseline — leaving the original unharmed is ALWAYS better than forcing a clever-looking regression!
    - **Non-Degradation**: Guard worst-fold regression, 5 quantile prediction slices (`Q1..Q5`), and Bootstrap downside risk (`p_degrade <= 2.5%`). If an idea hurts a fold/slice, apply convex damping (`λ ∈ (0, 1]`) or roll back!
    - **Minimally Invasive Surgery (`--surgical-mode`)**: For conflict-row overrides / custom modules, enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]` — better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
-7. **Qualitative Online Probe Ruler (线上探针定性标尺)**: Once `>= 3` user-approved online submissions are logged in `registry/lb_anchors.jsonl`, use [lb_ruler.py](./scripts/lb_ruler.py) to summarize **qualitative** transfer patterns (NO brittle numeric `CV->LB` regression or overfit fold weights!): overall directional reliability grade (`高度一致`/`大体一致`/`存在分歧`), which reference fold(s) track LB most faithfully (`watch_folds`), whether the CV-LB gap is stable or widening, and which change types historically helped vs backfired online. `evaluate.py` blocks candidates that degrade high-trust `watch_folds`.
+7. **Qualitative Online Probe Ruler (线上探针定性标尺)**: Once `>= 3` user-approved online submissions are logged in `registry/lb_anchors.jsonl`, use [lb_ruler.py](./scripts/lb_ruler.py) to summarize **qualitative** transfer patterns (NO brittle numeric `CV->LB` regression or overfit fold weights!): overall directional reliability grade (`高度一致`/`大体一致`/`存在分歧`), high-trust reference fold(s) (`watch_folds`) and optional domain slices (`watch_slices` when `slice_cols` is configured), whether the CV-LB gap is stable or widening, and which change types historically helped vs backfired online. `evaluate.py` blocks candidates that degrade high-trust `watch_folds` or `watch_slices`.
 8. **Zero-Timeout & `< 1 MB` Code-Size Submission Discipline (防超时 + 提交代码 `< 1 MB` 铁律)**: Every submitted model/notebook MUST pass [runtime_budget_check.py](./scripts/runtime_budget_check.py) — conservative hidden-test projected runtime `<= 70%` of Kaggle's official timeout limit, **submitted kernel code strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle rule — never inline large tables/weights/outputs; offload artifacts to a Kaggle Dataset and strip notebook outputs)**, zero offline network traps, vectorized post-processing, and soft time-budget fallback in multi-model ensembles.
-9. **Honest Autonomous Loop**: Keep iterating until ALL Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
+9. **`3x -> x` Arena Tournament Discipline (擂台赛铁律)**: Whenever the user asks to incubate `x` submission candidates (e.g., `x=1` → at least `3` challengers; `x=2` → at least `6` challengers), initialize with `--target-candidates x` and NEVER stop after 1 lucky tweak! First incubate at least **`3 * x`** distinct, verified challenger contenders (`verify_exp.py == PASS`, no duplicate clones) across diverse hypotheses, then run [arena_select.py](./scripts/arena_select.py) for order-independent Anchor qualification + round-robin paired-bootstrap head-to-head matchups on Search OOF (keeping the 10% Lockbox 100% sealed!) to select the top `x` winners (with diversity awareness when `x >= 2`, and strictly "宁缺毋滥" — never pad slots with failing junk).
+10. **Honest Autonomous Loop**: Keep iterating until ALL Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
 
 ---
 
@@ -56,12 +57,15 @@ Read [phase0_cv_and_audit.md](./references/phase0_cv_and_audit.md) before lockin
    ```bash
    bash scripts/preflight_autodl.sh
    bash scripts/smoke_test_codex_live.sh
-   bash scripts/init_competition.sh --slug <slug> --comp-dir <comp_dir> --mode <classic_csv|code_notebook> --metric <name> --higher-is-better <true|false> --activate
+   bash scripts/init_competition.sh --slug <slug> --comp-dir <comp_dir> --mode <classic_csv|code_notebook> --metric <name> --higher-is-better <true|false> [--target-candidates <x>] [--delicate-regime] --activate
    ```
 2. Gather competition facts via `nvidia-kaggle-skill` (`fetch_competition_info.py`) and classify submission mode (`classic_csv` vs `code_notebook` per `agentic-kaggle-skill`).
 3. Query **BOTH** past experience (`kaggle-score-climb`: `case_search.py --deep`, `gm_claim_search.py`) **AND** your persistent code vault (`tricks_vault/vault_index.jsonl`) to seed `registry/idea_backlog.md`.
-4. Download data cleanly via `kaggle-download-accelerator`.
-5. Run data & leakage audit (Group/Time/Stratified/Duplicates + Adversarial Validation). If Adversarial Validation AUC > 0.65, log shift warning and align folds accordingly.
+4. Download data cleanly via `kaggle-download-accelerator`, then audit EVERY file in `data/` so auxiliary tables, metadata, or subdirectories are never silently overlooked:
+   ```bash
+   python3 scripts/data_inventory.py --comp-dir <comp_dir>
+   ```
+5. Run data & leakage audit (Group/Time/Stratified/Duplicates + Adversarial Validation). If Adversarial Validation AUC > 0.65, log shift warning and align folds accordingly. If the competition has meaningful domain slice columns (e.g. `season`, `source`, `category`), optionally include them in `locked/folds.csv` and list them in `competition_config.json["slice_cols"]` (leave `[]` if not applicable — cleanly skipped!).
 6. Implement exact official `locked/metric.py` (with `--self-test`), write `locked/folds.csv`, generate the 10% OOF Lockbox (`python3 scripts/lockbox_split.py --comp-dir <comp_dir>`), and **SEAL**:
    ```bash
    python3 scripts/seal_locked.py --comp-dir <comp_dir> --seal
@@ -93,24 +97,29 @@ Follow the **Tiered OOF-First Hierarchy** (minimal training, zero blind LB guess
 
 ### Phase 3 — Autonomous Self-Auditing Iteration Loop
 Read [postprocess_protocol.md](./references/postprocess_protocol.md) and [error_analysis_pivot.md](./references/error_analysis_pivot.md).
-Repeat until Graduation Gate passes or Circuit Breaker fires:
-1. **Pick ONE Single-Variable Hypothesis** from `registry/idea_backlog.md` (prioritizing verified `tricks_vault/` modules, `kaggle-score-climb` analogies, `TIER_B` extracted tricks, diverse `TIER_A` blending, and error-analysis findings).
+Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target-candidates x` is active) or Circuit Breaker fires:
+1. **Pick ONE Single-Variable Hypothesis** from `registry/idea_backlog.md` (prioritizing verified `tricks_vault/` modules, `kaggle-score-climb` analogies, `TIER_B` extracted tricks, diverse `TIER_A` blending, error-analysis findings, or reopening a shelved branch from `state/shelved_branches.json`).
+   - If you decide to pause a promising alternative track for later, archive it via `python3 scripts/handoff_snapshot.py --comp-dir <comp_dir> --shelve --exp-id <id> --reason "<why>"`.
+   - Watch for `mono_loop_advisory` (gentle warning when `>= 3` consecutive rejected runs repeat the same `action_tag` — consider switching strategy family or reopening a shelved branch!).
 2. **Write Structured Contract**: Create `tasks/<exp_id>_spec.md` from [task_spec.md](./templates/task_spec.md).
-3. **Dispatch Codex (Executor)**:
+3. **Dispatch Codex (Executor — Auto-Injected Scoped Memory)**:
    ```bash
-   bash scripts/dispatch_codex.sh --comp-dir <comp_dir> --exp-id <exp_id> --task-spec <comp_dir>/tasks/<exp_id>_spec.md
+   bash scripts/dispatch_codex.sh --comp-dir <comp_dir> --exp-id <exp_id> --task-spec <comp_dir>/tasks/<exp_id>_spec.md [--parent-exp <parent_id>]
    ```
-   Codex implements inside `experiments/<exp_id>/`, runs 4-stage Nested CV sweep (`param_sweep.py`), saves `oof_pred.npy`, `test_pred.npy`, `parity_val_pred.npy`, `parity_val_indices.npy`, `sweep_summary.json`, and `run_summary.json`.
-4. **Deterministic Verification & Scoring (Truth Engine)**:
+   `dispatch_codex.sh` automatically injects a compact scoped memory pack (parent + recent sibling outcomes + qualitative LB ruler + `registry/lessons_negative.md` pitfall blacklist) so Codex never repeats dead ends.
+   - **Pre-Execution Leakage Gate (ONLY when `touched_pipeline == true`, zero overhead for pure post-processing)**: Before running an expensive feature/training script on GPU, audit the preprocessing code first:
+     ```bash
+     bash scripts/audit_codex.sh --mode pre_exec_leakage --comp-dir <comp_dir> --exp-id <exp_id> --script-path <comp_dir>/experiments/<exp_id>/train.py --out <comp_dir>/experiments/<exp_id>/pre_leakage_audit.json
+     ```
+4. **Unified 1-Command Gatekeeper (`gate_exp.py`, chains Scope Guard + Verify + Evaluate + k=5 Handoff)**:
    ```bash
-   python3 scripts/diff_budget_guard.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --base-file <base_script_or_nb> --cand-file <cand_script_or_nb> --mode <postprocess|surgical_override|...>
-   python3 scripts/verify_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> [--base-test <best_test>] [--submission-csv <sub>]
-   python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--delicate-regime] [--touched-pipeline]
+   python3 scripts/gate_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
+     --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> \
+     [--base-file <base_py_or_nb> --cand-file <cand_py_or_nb> --scope-mode postprocess] \
+     --action-tag <postprocess|ensemble|surgical|feature|calibration|...> --parent-exp <parent_id> \
+     --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--delicate-regime] [--touched-pipeline]
    ```
-   *(On an already strong public backbone, enable `--delicate-regime` — or init with `--delicate-regime` — and run `diff_budget_guard.py` before scoring so silent edits to seeds/splits/hparams are blocked and broad edits are flagged qualitatively for review without rigid line-count bureaucracy!)*
+   *(Every 5 experiments, `gate_exp.py` auto-refreshes `state/handoff_snapshot.md` — use `/compact` or open a fresh session reading `state/handoff_snapshot.md` when context grows long to prevent long-horizon decay! Underlying `diff_budget_guard.py`, `verify_exp.py`, and `evaluate.py` remain directly callable whenever fine-grained control is needed.)*
 5. **Tiered Red-Team Audit (Hostile Falsification)**:
    - If `evaluate.py` outputs `SUSPICIOUS_AUDIT_REQUIRED` or `AUDIT_REQUIRED`, IMMEDIATELY run Codex skeptical audit (AGY narrative excluded!):
      ```bash
@@ -119,26 +128,32 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
      ```
 6. **Saturation Pivot (Two-Stage Ceiling Escape)**:
    - If `consecutive_no_gain >= max_consecutive_no_gain` (default 5) and `pivot_cycles_used == 0`:
-     - Run structured **Error Analysis** on worst OOF errors + re-scan `nvidia-kaggle-skill` for low-correlation diverse `TIER_A` model families (zero-train OOF recon first) + re-query `kaggle-score-climb`.
+     - Re-check `state/shelved_branches.json` for promising non-adjacent branches to reopen + run structured **Error Analysis** on worst OOF errors + re-scan `nvidia-kaggle-skill` for low-correlation diverse `TIER_A` model families + re-query `kaggle-score-climb`.
      - If a clear diversity gap remains and budget allows, at most **1 targeted lightweight supplement** (≤ 2h, tracked via `check_graduation.py --record-supplement`).
      - Mark pivot via `python3 scripts/check_graduation.py --comp-dir <comp_dir> --record-pivot`.
 
-### Phase 4 — Final LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
-1. Run **Stage 4 Leave-One-Out Ablation** on the candidate multi-step post-processing/ensemble chain, pruning every redundant step and saving `experiments/<best_exp_id>/loo_ablation.json`.
-2. For `code_notebook` competitions (and any slow/ensemble inference pipeline), have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (strictly `< 1 MB`, `local_files_only=True`, `torch.inference_mode()`, `gc.collect()`/`cuda.empty_cache()`, soft deadline watchdog), lock any external Kaggle Dataset weights with [manifest_lock.py](./scripts/manifest_lock.py) (emitting `_verify_manifest.py`), and pass BOTH **Runtime/Code-Size Gate** and **End-to-End Chaos & Packaging Parity Test**:
+### Phase 4 — `3x -> x` Arena Finals, LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
+0. **Arena Tournament Selection (Mandatory when `--target-candidates x` / `arena.enabled == true`)**:
+   - Once at least `3 * x` distinct verified contenders have been incubated, run the round-robin arena on Search OOF (Lockbox stays 100% sealed!):
+     ```bash
+     python3 scripts/arena_select.py --comp-dir <comp_dir> --target-x <x>
+     ```
+   - If `POOL_INSUFFICIENT` or `INSUFFICIENT_QUALIFIED`, return to Phase 3 and incubate diverse new contenders (or reopen shelved branches) until `ARENA_PASS` (or circuit breaker fires honestly).
+1. Run **Stage 4 Leave-One-Out Ablation** on the champion/finalist multi-step post-processing/ensemble chain, pruning every redundant step and saving `experiments/<exp_id>/loo_ablation.json`.
+2. For `code_notebook` competitions (and any slow/ensemble inference pipeline), have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (strictly `< 1 MB`, `local_files_only=True`, `torch.inference_mode()`, `gc.collect()`/`cuda.empty_cache()`, soft deadline watchdog), lock any external Kaggle Dataset weights with [manifest_lock.py](./scripts/manifest_lock.py) (emitting `_verify_manifest.py`), and pass BOTH **Runtime/Code-Size Gate** and **End-to-End Chaos & Packaging Parity Test** for each finalist:
    ```bash
    python3 scripts/manifest_lock.py --comp-dir <comp_dir> --artifact-dir <dataset_staging_dir> --dataset-ref <owner/slug> --emit-verifier
-   python3 scripts/runtime_budget_check.py --comp-dir <comp_dir> --exp-id <best_exp_id> \
+   python3 scripts/runtime_budget_check.py --comp-dir <comp_dir> --exp-id <exp_id> \
      --bench-samples <N> --bench-elapsed-sec <S> --expected-hidden-test-rows <M> --hardware-speed-ratio <R>
-   python3 scripts/kernel_chaos_test.py --comp-dir <comp_dir> --exp-id <best_exp_id> \
-     --kernel-cmd "<offline_kernel_cmd>" --test-csv <data/test.csv> --best-test-pred <experiments/best/test_pred.npy>
+   python3 scripts/kernel_chaos_test.py --comp-dir <comp_dir> --exp-id <exp_id> \
+     --kernel-cmd "<offline_kernel_cmd>" --test-csv <data/test.csv> --best-test-pred <experiments/exp_id/test_pred.npy>
    ```
    If `utilization_ratio > 0.70`, code `>= 1 MB`, any HIGH static trap, packaging parity drift `> 1e-5`, or chaos crash occurs, fix/prune BEFORE graduating!
-3. Run mandatory **Final Codex Red-Team Audit**:
+3. Run mandatory **Final Codex Red-Team Audit** on the champion (and EVERY finalist in `selected_exp_ids` when `target_x > 1`):
    ```bash
-   bash scripts/audit_codex.sh --mode final_graduation --comp-dir <comp_dir> --exp-id <best_exp_id> --out <comp_dir>/experiments/<best_exp_id>/final_audit.json
+   bash scripts/audit_codex.sh --mode final_graduation --comp-dir <comp_dir> --exp-id <exp_id> --out <comp_dir>/experiments/<exp_id>/final_audit.json
    ```
-4. Check Graduation Gate & open the 10% Lockbox ONCE (if checks 1–5 are green):
+4. Check Graduation Gate & open the 10% Lockbox ONCE (if checks 1–5, runtime budget, and arena are ALL green — evaluates all `x` finalists together in one single Lockbox open!):
    ```bash
    python3 scripts/check_graduation.py --comp-dir <comp_dir> --final-audit-json <final_audit.json> --open-lockbox --evaluate-breaker
    ```

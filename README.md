@@ -65,7 +65,12 @@
    - **真机混沌压测与打包一致性（`kernel_chaos_test.py`）**：真机离线跑一遍 `submission_kernel/`，① 验证打包输出与 `best/test_pred.npy` 误差 `< 1e-5`，② 自动注入全 NaN、未见类别、极端值、乱序 ID 并放大 3× 压测，同时监控峰值 RAM，专治 `Submission Scoring Error`；
    - **耗时推演与陷阱扫描（`runtime_budget_check.py`）**：保守推演隐藏测试集耗时强制 `≤ 70%` 安全线，静态拦截离线联网、`while True`、`.iterrows()` 与缺失 `torch.no_grad()`；
    - **DeepSeek Flash max 实机解析加固与 10 秒冒烟脚本（`extract_codex_json.py` + `smoke_test_codex_live.sh`）**：自动剥离 `<think>/<reasoning>` 思考块并按 Schema 反向精准提取 JSON，开打前 10 秒一键验通本机 `codex` CLI 与 DeepSeek Flash 实机链路。
-6. **可迁移 `tricks_vault/`（纯净空库起步）**：
+6. **擂台赛择优（至少 `3x` 选 `x`）、极简门禁与记忆防退化体系（v3 升级）**：
+   - **擂台赛铁律（`arena_select.py`）**：凡是孵化 `x` 个候选（初始化加 `--target-candidates x`），强制至少孵化 **`3x` 个彼此不同且过基础核验的参赛候选**（自动拦截克隆凑数），先按“与基线独立对比 + 防退化 + 平台期 + Bonferroni 多重检验”做无顺序偏差初筛，再在 Search OOF 上两两循环捉对厮杀（10% 锁箱全程不动防泄漏），挑出前 `x` 强（当 `x ≥ 2` 且强弱在伯仲之间时优先保留差异化路线防同质化，宁缺毋滥绝不用次品凑数）。
+   - **极简统一入口（`gate_exp.py`）**：日常单轮迭代一条命令串联范围守卫 + 验真 + 评估 + 每 5 轮自动刷新上下文交接快照（`state/handoff_snapshot.md`），同时保留底层细粒度脚本随时单调。
+   - **谱系防钻牛角尖 + 搁置分支回溯 + 精准记忆注入（`handoff_snapshot.py`）**：记录每轮 `parent_exp_id` 与 `action_tag`，连续 3 轮同类型失败给出温和转向提醒（不硬卡死）；支持搁置分支归档回溯；每次派发 Codex 自动注入“父节点 + 兄弟尝试 + 定性标尺 + 负向踩坑黑名单（`registry/lessons_negative.md`）”。
+   - **可选业务切片守卫 + Phase 0 辅助数据盘点 + 跑前防泄漏门禁**：按需支持 `slice_cols`（对应可选 `watch_slices` 重点业务切片，无则自动跳过）；Phase 0 跑 `data_inventory.py` 防止漏看比赛附带辅助表；仅在触及特征/训练管线时启用 `audit_codex.sh --mode pre_exec_leakage` 在烧卡前提前抓泄漏（纯后处理零额外步骤）。
+7. **可迁移 `tricks_vault/`（纯净空库起步）**：
    - 零预置水货模块；只有实战跑出真提升、通过平台期检验与 Codex 红队 `AUDIT_PASS` 的 trick，才能经由 `scripts/promote_trick.py` 沉淀入库（只存搜索空间，不存死参数），供未来新比赛反复复用。
 
 ---

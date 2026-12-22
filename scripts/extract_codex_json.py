@@ -29,6 +29,7 @@ FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", flags=re.IGNORECASE | re.DO
 
 REQUIRED_KEYS_BY_MODE = {
     "notebook_blind_audit": {"kernel_ref", "audit_verdict_tier", "oof_acquisition_mode"},
+    "pre_exec_leakage": {"exp_id", "verdict", "high_severity_count"},
     "suspicious_jump": {"exp_id", "verdict", "high_severity_count"},
     "pipeline_change": {"exp_id", "verdict", "high_severity_count"},
     "final_graduation": {"exp_id", "verdict", "high_severity_count"},
@@ -74,7 +75,7 @@ def matches_mode_schema(obj: Dict[str, Any], mode: str) -> bool:
     if mode == "notebook_blind_audit":
         if obj.get("audit_verdict_tier") not in ("TIER_A", "TIER_B", "TIER_C"):
             return False
-    elif mode in ("suspicious_jump", "pipeline_change", "final_graduation"):
+    elif mode in ("pre_exec_leakage", "suspicious_jump", "pipeline_change", "final_graduation"):
         if obj.get("verdict") not in ("AUDIT_PASS", "AUDIT_FAIL", "AUDIT_NEEDS_TEST"):
             return False
     return True
@@ -120,7 +121,7 @@ def main() -> int:
     obj = extract_schema_json(raw_text, args.mode)
 
     # Hard safety invariant: never allow AUDIT_PASS when high_severity_count > 0
-    if args.mode in ("suspicious_jump", "pipeline_change", "final_graduation"):
+    if args.mode in ("pre_exec_leakage", "suspicious_jump", "pipeline_change", "final_graduation"):
         if obj.get("verdict") == "AUDIT_PASS" and int(obj.get("high_severity_count", 0)) > 0:
             obj["verdict"] = "AUDIT_FAIL"
 

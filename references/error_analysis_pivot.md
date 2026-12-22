@@ -4,7 +4,13 @@ When `consecutive_no_gain >= max_consecutive_no_gain` (default 5), DO NOT keep b
 
 ---
 
-## Stage 1 — Mandatory Pivot (Allowed Once per Run: `pivot_cycles_used == 0`)
+## Stage 1 — Mandatory Pivot, Shelved-Branch Backtracking & Context Hygiene (Allowed Once per Run: `pivot_cycles_used == 0`)
+
+0. **Check Shelved Branches, Gentle Mono-Loop Advisory & Context Reset (`scripts/handoff_snapshot.py`)**:
+   - Inspect `state/shelved_branches.json` first: reopening a shelved non-adjacent branch often breaks local optima faster than pushing a stale linear chain.
+   - If `evaluate.py` emits a gentle `mono_loop_advisory` (`>= 3` consecutive rejected runs with the same `action_tag`), shift to an orthogonal strategy family or reopen a shelved branch — never keep hammering the exact same tweak!
+   - Review `registry/lessons_negative.md` (auto-injected into every `dispatch_codex.sh` call) so failed pitfalls are never repeated.
+   - Every 5 experiments `gate_exp.py` refreshes `state/handoff_snapshot.md`; if your chat session has grown long, `/compact` or start a fresh session from `state/handoff_snapshot.md` to eliminate long-horizon drift.
 
 1. **Quantitative Error Analysis (No Guessing)**:
    - Have Codex run a read-only diagnostic script on `best_oof` (`search_indices` ONLY — never Lockbox!):

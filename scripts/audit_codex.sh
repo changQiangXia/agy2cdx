@@ -7,7 +7,10 @@
 #   1) notebook_blind_audit:
 #      bash scripts/audit_codex.sh --mode notebook_blind_audit --comp-dir DIR \
 #           --kernel-ref REF --notebook-path PATH --out OUT_JSON [--dry-run]
-#   2) suspicious_jump | pipeline_change | final_graduation:
+#   2) pre_exec_leakage (fast pre-GPU leakage check ONLY when touched_pipeline == true):
+#      bash scripts/audit_codex.sh --mode pre_exec_leakage --comp-dir DIR \
+#           --exp-id ID --script-path PATH --out OUT_JSON [--dry-run]
+#   3) suspicious_jump | pipeline_change | final_graduation:
 #      bash scripts/audit_codex.sh --mode final_graduation --comp-dir DIR \
 #           --exp-id ID --out OUT_JSON [--dry-run]
 
@@ -19,6 +22,7 @@ COMP_DIR=""
 EXP_ID=""
 KERNEL_REF=""
 NOTEBOOK_PATH=""
+SCRIPT_PATH=""
 OUT_JSON=""
 DRY_RUN=0
 
@@ -40,11 +44,12 @@ while [[ $# -gt 0 ]]; do
     --exp-id) EXP_ID="$2"; shift 2 ;;
     --kernel-ref) KERNEL_REF="$2"; shift 2 ;;
     --notebook-path) NOTEBOOK_PATH="$2"; shift 2 ;;
+    --script-path) SCRIPT_PATH="$2"; shift 2 ;;
     --out) OUT_JSON="$2"; shift 2 ;;
     --timeout) CODEX_AUDIT_TIMEOUT="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/audit_codex.sh --mode notebook_blind_audit|suspicious_jump|pipeline_change|final_graduation --comp-dir DIR --out OUT_JSON [--exp-id ID] [--kernel-ref REF --notebook-path PATH] [--dry-run]"
+      echo "Usage: bash scripts/audit_codex.sh --mode notebook_blind_audit|pre_exec_leakage|suspicious_jump|pipeline_change|final_graduation --comp-dir DIR --out OUT_JSON [--exp-id ID] [--script-path PATH] [--kernel-ref REF --notebook-path PATH] [--dry-run]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -130,6 +135,49 @@ PROMPT
     cat "${SCHEMA_FILE}"
     printf "\n---\nSANITIZED NOTEBOOK SOURCE (READ EVERY CELL):\n"
     cat "${SANITIZED_NB}"
+  } > "${PROMPT_FILE}"
+
+elif [[ "${MODE}" == "pre_exec_leakage" ]]; then
+  if [[ -z "${EXP_ID}" || -z "${SCRIPT_PATH}" || ! -f "${SCRIPT_PATH}" ]]; then
+    echo "ERROR: pre_exec_leakage requires --exp-id and an existing --script-path." >&2
+    exit 1
+  fi
+  SCHEMA_FILE="${REPO_ROOT}/templates/audit_report_schema.json"
+  PRE_BUNDLE="${TMP_DIR}/pre_exec_bundle.txt"
+  python3 - "${COMP_DIR}" "${SCRIPT_PATH}" "${PRE_BUNDLE}" <<'PY'
+import pathlib, sys
+comp_dir = pathlib.Path(sys.argv[1])
+script_path = pathlib.Path(sys.argv[2])
+out_path = pathlib.Path(sys.argv[3])
+parts = [f"# PRE-EXECUTION PIPELINE LEAKAGE BUNDLE (ONLY PREPROCESSING/TRAINING CODE)\n"]
+for label, p, limit in (
+    ("LOCKED METRIC", comp_dir / "locked" / "metric.py", 6000),
+    (f"TARGET SCRIPT: {script_path.name}", script_path, 30000),
+):
+    if p.exists():
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        if len(txt) > limit:
+            txt = txt[:limit] + f"\n... [TRUNCATED, total {len(txt)} chars]"
+        parts.append(f"\n## {label} ({p})\n```python\n{txt}\n```\n")
+out_path.write_text("\n".join(parts), encoding="utf-8")
+PY
+
+  {
+    printf "You are a HOSTILE PRE-EXECUTION DATA LEAKAGE AUDITOR inspecting \`%s\` BEFORE GPU execution (audit_mode=\`pre_exec_leakage\`).\n" "${EXP_ID}"
+    cat <<'PROMPT'
+Your ONLY job is to catch silent preprocessing/training data-leakage bugs BEFORE burning GPU time:
+1. Are ANY scalers, imputers, encoders, TF-IDF/vectorizers, target encoders, PCA/SVD, or feature stats fitted BEFORE the K-Fold split or on `train + test` combined? -> HIGH severity DATA_LEAKAGE.
+2. Is early stopping, feature selection, or threshold tuning performed directly on the scored validation fold without inner isolation? -> HIGH severity OVERFITTING_NO_NESTED_CV.
+3. Are group/time boundaries violated across folds (same entity/group/future timestamp leaking into train)? -> HIGH severity DATA_LEAKAGE.
+4. Does the script read or reference `lockbox_idx` anywhere? -> HIGH severity LOCKBOX_CONTAMINATION.
+5. Does train vs test feature engineering have subtle train/test skew or missing-column/order bugs? -> HIGH severity INFERENCE_PARITY_BUG.
+6. Only output `verdict: "AUDIT_PASS"` if `high_severity_count == 0`.
+
+Return ONLY valid JSON conforming to this schema:
+PROMPT
+    cat "${SCHEMA_FILE}"
+    printf "\n---\n"
+    cat "${PRE_BUNDLE}"
   } > "${PROMPT_FILE}"
 
 else

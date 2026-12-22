@@ -33,6 +33,7 @@ import numpy as np
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import common_io as cio  # noqa: E402
+import handoff_snapshot as hsnap  # noqa: E402
 import lb_ruler as lbr  # noqa: E402
 
 
@@ -70,6 +71,11 @@ def promote_audited(comp_dir: pathlib.Path, exp_id: str, audit_json_path: pathli
             "audit_json": str(audit_json_path),
             "high_severity_count": audit.get("high_severity_count"),
         })
+        hsnap.append_negative_lesson(
+            comp_dir,
+            f"实验 {exp_id} 未通过红队复审（高危问题 {audit.get('high_severity_count')} 个）：{audit.get('summary', '')[:120]}",
+            source="audit_reject",
+        )
         print(json.dumps({"exp_id": exp_id, "promoted": False, "verdict": "REJECT_AUDIT_FAIL"}, indent=2))
         return 1
 
@@ -111,7 +117,8 @@ def main() -> int:
     parser.add_argument("--exp-id", required=True)
     parser.add_argument("--oof", default="")
     parser.add_argument("--hypothesis", default="")
-    parser.add_argument("--change-type", default="", help="Optional qualitative category e.g. postprocess / surgical / ensemble / feature")
+    parser.add_argument("--change-type", default="", help="Qualitative action_tag e.g. postprocess / surgical / ensemble / feature / model")
+    parser.add_argument("--parent-exp", default="", help="Parent exp_id for lightweight branch genealogy (defaults to current best)")
     parser.add_argument("--is-anchor", action="store_true")
     parser.add_argument("--has-tunable-params", action="store_true")
     parser.add_argument("--touched-pipeline", action="store_true")
@@ -174,6 +181,8 @@ def main() -> int:
     y_s = y_true[search_idx]
     f_s = folds[search_idx]
     p_s = cand_oof[search_idx]
+    domain_slices_full = cio.load_domain_slices(comp_dir, cfg)
+    domain_slices_s = {k: v[search_idx] for k, v in domain_slices_full.items()}
 
     overall_cv, fold_scores = cio.eval_with_mode(metric_mod, y_s, p_s, f_s, eval_mode=eval_mode)
     fold_std = float(np.std(list(fold_scores.values())))
@@ -181,9 +190,17 @@ def main() -> int:
 
     # Anchor baseline registration
     if args.is_anchor:
+        anchor_domain = cio.domain_slice_metrics_and_check(
+            y_true=y_s, base_oof=None, cand_oof=p_s,
+            domain_slices=domain_slices_s, metric_fn=metric_mod.compute_metric,
+            higher_is_better=higher_is_better,
+        )
         report: Dict[str, Any] = {
             "timestamp_utc": now_iso,
             "exp_id": args.exp_id,
+            "parent_exp_id": None,
+            "action_tag": args.change_type or "anchor",
+            "change_type": args.change_type or "anchor",
             "hypothesis": args.hypothesis or "Verified Tier-A public backbone anchor",
             "is_anchor": True,
             "eval_mode": eval_mode,
@@ -193,6 +210,7 @@ def main() -> int:
             "overall_cv": overall_cv,
             "fold_scores": fold_scores,
             "fold_std": fold_std,
+            "domain_slices": anchor_domain,
             "oof_path": str(oof_path),
             "oof_sha256": cio.sha256_file(oof_path),
             "verdict": "ANCHOR_BASELINE",
@@ -345,6 +363,20 @@ def main() -> int:
             f"SLICE_DEGRADATION: worst_slice_rel_drop={slice_info.get('worst_slice_rel_drop')}, degraded_ratio={slice_info.get('degraded_ratio')}"
         )
 
+    # Optional Domain-Slice Non-Degradation (only active when competition_config.json specifies slice_cols)
+    domain_slice_info = cio.domain_slice_metrics_and_check(
+        y_true=y_s,
+        base_oof=best_oof[search_idx],
+        cand_oof=p_s,
+        domain_slices=domain_slices_s,
+        metric_fn=metric_mod.compute_metric,
+        higher_is_better=higher_is_better,
+        max_slice_rel_drop=float(nd_cfg.get("max_slice_rel_drop", 0.015)),
+    )
+    if domain_slice_info.get("enabled") and not domain_slice_info.get("passed", True):
+        bad_keys = [d["slice"] for d in domain_slice_info.get("severe_drops", [])]
+        nd_failures.append(f"DOMAIN_SLICE_DEGRADATION: 业务切片明显掉分 {bad_keys}")
+
     max_p_deg = float(nd_cfg.get("max_bootstrap_p_degrade", 0.025))
     if delta_vs_best > 0 and float(bootstrap.get("p_non_improve", 1.0)) > max_p_deg:
         nd_failures.append(
@@ -355,6 +387,7 @@ def main() -> int:
         "worst_fold_delta": round(worst_fold_delta, 6),
         "allowed_fold_drop": round(allowed_fold_drop, 6),
         "slice_check": slice_info,
+        "domain_slice_check": domain_slice_info,
         "bootstrap_p_degrade": bootstrap.get("p_non_improve"),
         "passed": len(nd_failures) == 0,
         "failures": nd_failures,
@@ -371,6 +404,7 @@ def main() -> int:
         ruler_eval = lbr.evaluate_against_qualitative_ruler(
             ruler_state=ruler_state,
             fold_deltas_vs_best=fold_deltas,
+            domain_slice_deltas=domain_slice_info.get("deltas") if domain_slice_info.get("enabled") else None,
             change_type=args.change_type,
             enforce_watch_fold=bool(ruler_cfg.get("enforce_watch_fold_non_degradation", True)),
         )
@@ -457,11 +491,34 @@ def main() -> int:
     else:
         verdict = "VERIFIED_BEST"
 
+    parent_exp_id = args.parent_exp or state.get("best_exp_id")
+    action_tag = args.change_type or "未分类"
+
+    # Gentle Anti-Mono-Loop Advisory (TraceML): warn softly if >=3 consecutive rejected runs share the same action_tag (NEVER hard-blocks!)
+    mono_loop_advisory = ""
+    if verdict == "REJECT" and action_tag != "未分类":
+        recent_non_anchor = [r for r in ledger if not r.get("is_anchor") and r.get("event") is None]
+        streak = 1
+        for prev_r in reversed(recent_non_anchor):
+            if prev_r.get("verdict") == "REJECT" and (prev_r.get("action_tag") or prev_r.get("change_type")) == action_tag:
+                streak += 1
+            else:
+                break
+        if streak >= 3:
+            sh_p = comp_dir / "state" / "shelved_branches.json"
+            shelved = cio.load_json(sh_p) if sh_p.exists() else []
+            sh_hint = f"（暂缓分支池中还有 {len(shelved)} 个备选分支可考虑回溯）" if shelved else ""
+            mono_loop_advisory = (
+                f"已连续 {streak} 轮都在微调「{action_tag}」且未出可靠提升，建议切换方向或回溯此前高潜力分支{sh_hint}。"
+            )
+
     report = {
         "timestamp_utc": now_iso,
         "exp_id": args.exp_id,
+        "parent_exp_id": parent_exp_id,
+        "action_tag": action_tag,
         "hypothesis": args.hypothesis,
-        "change_type": args.change_type or "未分类",
+        "change_type": action_tag,
         "is_anchor": False,
         "has_tunable_params": bool(args.has_tunable_params),
         "touched_pipeline": bool(args.touched_pipeline),
@@ -483,8 +540,10 @@ def main() -> int:
         "plateau": plateau_info,
         "surgical": surgical_info,
         "non_degradation": non_degradation_info,
+        "domain_slices": domain_slice_info,
         "delicate_regime": delicate_info,
         "lb_ruler": ruler_eval,
+        "mono_loop_advisory": mono_loop_advisory,
         "suspicious_jump": suspicious_jump,
         "suspicious_reasons": suspicious_reasons,
         "reject_reasons": reject_reasons,
@@ -497,7 +556,17 @@ def main() -> int:
     cio.save_json(exp_dir / "eval_report.json", report)
     cio.append_jsonl(ledger_path, report)
 
+    # Auto-record high-signal negative lessons so Codex never repeats the same trap
+    if verdict == "REJECT" and (ruler_failures or delicate_failures or surgical_failures):
+        key_msg = "; ".join((ruler_failures + delicate_failures + surgical_failures)[:2])
+        hsnap.append_negative_lesson(
+            comp_dir,
+            f"实验 {args.exp_id} [{action_tag}] 踩坑：{args.hypothesis[:50]} → {key_msg[:120]}",
+            source="auto_reject",
+        )
+
     state["experiments_run"] = int(state.get("experiments_run", 0)) + 1
+    state["mono_loop_advisory"] = mono_loop_advisory
     if verdict == "VERIFIED_BEST":
         state["best_exp_id"] = args.exp_id
         state["best_cv"] = overall_cv
@@ -505,6 +574,7 @@ def main() -> int:
         if cand_test_path_str:
             state["best_test_path"] = cand_test_path_str
         state["consecutive_no_gain"] = 0
+        state["mono_loop_advisory"] = ""
     elif verdict == "REJECT":
         state["consecutive_no_gain"] = int(state.get("consecutive_no_gain", 0)) + 1
     state["report_rendered_for_latest_state"] = False

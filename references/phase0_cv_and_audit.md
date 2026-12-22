@@ -20,6 +20,11 @@ Never default blindly to random KFold! Choose the split that mirrors **how Kaggl
 | **Exact or near-duplicate rows / images / texts** | Deduplicate or group near-duplicates into the same fold | Near-identical train/val pairs memorize noise |
 | **Multi-target / ranking / query groups** | Group by `query_id` / `session_id` | Splitting a query across folds breaks MAP@K / NDCG@K |
 
+## 2.5. Auxiliary Data Asset Inventory (`scripts/data_inventory.py`)
+Never silently ignore auxiliary tables, lookup metadata, or secondary modality subdirectories shipped alongside `train.csv`!
+1. Run `python3 scripts/data_inventory.py --comp-dir <comp_dir>` right after downloading competition data.
+2. Inspect `state/data_inventory.json`: explicitly account for every auxiliary CSV/parquet/subdirectory (`used` vs `intentionally_skipped` with reason) before locking your plan.
+
 ## 3. Mandatory Train vs Test Audit (Adversarial Validation)
 Before locking folds or trusting public notebooks:
 1. Check column-by-column missing rates, ranges, and unseen categories between `train` and `test`.
@@ -37,7 +42,7 @@ Verify ALL 5 subtleties before sealing `locked/metric.py`:
 5. **Unit tests**: Write explicit known-answer tests in `locked/metric.py:run_unit_tests()` and pass `--self-test`.
 
 ## 5. Sealing Checklist
-1. Save `locked/folds.csv` with exact original train row order (`id`, `target`, `fold`, optional `group`).
+1. Save `locked/folds.csv` with exact original train row order (`id`, `target`, `fold`, optional `group`, plus any optional domain slice columns you want guarded in `competition_config.json["slice_cols"]` — leave `slice_cols: []` if the competition has no clear domain slices).
 2. Run `python3 scripts/lockbox_split.py --comp-dir <comp_dir>` (creates 10% group-safe Lockbox when `N >= 5000`).
 3. Run `python3 scripts/seal_locked.py --comp-dir <comp_dir> --seal`.
 4. From this point onward, `locked/*` is immutable.

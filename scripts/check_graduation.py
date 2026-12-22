@@ -160,51 +160,150 @@ def main() -> int:
     if not c3_ok:
         missing.append("plateau_and_loo_verified")
 
-    # Check 4: Sanity, Parity (<1e-5), Distribution & Zero Lockbox Leak
+    # Check 8 (optional, evaluated early so multi-candidate arena finalists are checked in Gates 4-7):
+    # 3x-to-x Arena Selection Gate
+    arena_cfg = cfg.get("arena", {})
+    arena_state = state.get("arena") or {}
+    arena_enabled = bool(arena_cfg.get("enabled", False) or arena_state.get("enabled", False))
+    arena_path = comp_dir / "state" / "arena_report.json"
+    arena_ok = True
+    arena_selected_ids: List[str] = []
+    arena_summary: Dict[str, Any] = {"enabled": arena_enabled}
+
+    if arena_enabled:
+        if not arena_path.exists():
+            arena_ok = False
+            arena_summary["error"] = "MISSING_ARENA_REPORT: run scripts/arena_select.py after incubating >= 3*x valid contenders"
+        else:
+            ar = cio.load_json(arena_path)
+            t_x = int(ar.get("target_x", arena_cfg.get("target_x", 1)))
+            min_p = int(ar.get("min_pool_required", t_x * int(arena_cfg.get("min_pool_multiplier", 3))))
+            n_val = int(ar.get("n_valid_challengers", 0))
+            sel_ids = list(ar.get("selected_exp_ids") or [])
+            arena_ok = bool(
+                ar.get("passed", False)
+                and ar.get("status") == "ARENA_PASS"
+                and n_val >= min_p
+                and len(sel_ids) == t_x
+                and t_x >= 1
+            )
+            arena_selected_ids = sel_ids
+            arena_summary.update({
+                "status": ar.get("status"),
+                "target_x": t_x,
+                "min_pool_required": min_p,
+                "n_valid_challengers": n_val,
+                "n_qualified": ar.get("n_qualified"),
+                "selected_exp_ids": sel_ids,
+                "shortfall": ar.get("shortfall", 0),
+            })
+        checks["arena_selection_passed"] = {"ok": arena_ok, "details": arena_summary}
+        if not arena_ok:
+            missing.append("arena_selection_passed")
+
+    # Target experiment(s) to verify across Gates 4, 5, 6, 7
+    target_exp_ids: List[str] = (
+        arena_selected_ids if (arena_enabled and arena_ok and len(arena_selected_ids) >= 1)
+        else ([best_id] if best_id else [])
+    )
+
+    # Check 4: Sanity, Parity (<1e-5), Distribution & Zero Lockbox Leak (all target finalists)
     c4_ok = False
-    if best_verify is not None:
-        c4_ok = bool(
-            best_verify.get("status") == "PASS"
-            and bool((best_verify.get("checks") or {}).get("inference_parity", {}).get("ok", False))
-            and bool((best_verify.get("checks") or {}).get("lockbox_static_scan", {}).get("ok", False))
-        )
+    c4_per_exp: Dict[str, Any] = {}
+    if target_exp_ids:
+        all_v_ok = True
+        for eid in target_exp_ids:
+            vp = comp_dir / "experiments" / eid / "verify_report.json"
+            if not vp.exists():
+                all_v_ok = False
+                c4_per_exp[eid] = {"ok": False, "error": "MISSING_VERIFY_REPORT"}
+                continue
+            vd = cio.load_json(vp)
+            v_ok = bool(
+                vd.get("status") == "PASS"
+                and bool((vd.get("checks") or {}).get("inference_parity", {}).get("ok", False))
+                and bool((vd.get("checks") or {}).get("lockbox_static_scan", {}).get("ok", False))
+            )
+            c4_per_exp[eid] = {
+                "ok": v_ok,
+                "verify_status": vd.get("status"),
+                "parity": (vd.get("checks") or {}).get("inference_parity"),
+            }
+            if not v_ok:
+                all_v_ok = False
+        c4_ok = all_v_ok
     checks["sanity_and_parity_verified"] = {
         "ok": c4_ok,
         "verify_status": best_verify.get("status") if best_verify else None,
         "parity": (best_verify.get("checks") or {}).get("inference_parity") if best_verify else None,
+        "per_finalist": c4_per_exp if len(target_exp_ids) > 1 else None,
     }
     if not c4_ok:
         missing.append("sanity_and_parity_verified")
 
-    # Check 5: Final Codex Red-Team Audit (AUDIT_PASS & high_severity == 0)
-    audit_path = None
-    if args.final_audit_json:
-        audit_path = pathlib.Path(args.final_audit_json).resolve()
-    elif best_id and (comp_dir / "experiments" / best_id / "final_audit.json").exists():
-        audit_path = (comp_dir / "experiments" / best_id / "final_audit.json").resolve()
-
+    # Check 5: Final Codex Red-Team Audit (AUDIT_PASS & high_severity == 0 for all target finalists)
     c5_ok = False
-    audit_summary = None
-    if audit_path and audit_path.exists():
-        ad = cio.load_json(audit_path)
-        c5_ok = bool(
-            ad.get("exp_id") == best_id
-            and ad.get("audit_mode") == "final_graduation"
-            and ad.get("verdict") == "AUDIT_PASS"
-            and int(ad.get("high_severity_count", 1)) == 0
-        )
-        audit_summary = {
-            "verdict": ad.get("verdict"),
-            "high_severity_count": ad.get("high_severity_count"),
-            "medium_severity_count": ad.get("medium_severity_count"),
-            "path": str(audit_path),
-        }
+    audit_summary: Any = None
+    if len(target_exp_ids) <= 1:
+        audit_path = None
+        if args.final_audit_json:
+            audit_path = pathlib.Path(args.final_audit_json).resolve()
+        elif best_id and (comp_dir / "experiments" / best_id / "final_audit.json").exists():
+            audit_path = (comp_dir / "experiments" / best_id / "final_audit.json").resolve()
+
+        if audit_path and audit_path.exists():
+            ad = cio.load_json(audit_path)
+            c5_ok = bool(
+                ad.get("exp_id") == best_id
+                and ad.get("audit_mode") == "final_graduation"
+                and ad.get("verdict") == "AUDIT_PASS"
+                and int(ad.get("high_severity_count", 1)) == 0
+            )
+            audit_summary = {
+                "verdict": ad.get("verdict"),
+                "high_severity_count": ad.get("high_severity_count"),
+                "medium_severity_count": ad.get("medium_severity_count"),
+                "path": str(audit_path),
+            }
+            if c5_ok:
+                state["final_audit_passed"] = True
+                state["final_audit_exp_id"] = best_id
+        elif state.get("final_audit_passed") and state.get("final_audit_exp_id") == best_id and best_id:
+            c5_ok = True
+            audit_summary = {"cached": True, "exp_id": best_id}
+    else:
+        per_audit: Dict[str, Any] = {}
+        all_aud_ok = True
+        explicit_ad = cio.load_json(pathlib.Path(args.final_audit_json).resolve()) if (args.final_audit_json and pathlib.Path(args.final_audit_json).exists()) else None
+        for eid in target_exp_ids:
+            ap = comp_dir / "experiments" / eid / "final_audit.json"
+            ad = None
+            if ap.exists():
+                ad = cio.load_json(ap)
+            elif explicit_ad and explicit_ad.get("exp_id") == eid:
+                ad = explicit_ad
+            if ad is None:
+                all_aud_ok = False
+                per_audit[eid] = {"ok": False, "error": "MISSING_FINAL_AUDIT"}
+                continue
+            a_ok = bool(
+                ad.get("exp_id") == eid
+                and ad.get("audit_mode") == "final_graduation"
+                and ad.get("verdict") == "AUDIT_PASS"
+                and int(ad.get("high_severity_count", 1)) == 0
+            )
+            per_audit[eid] = {
+                "ok": a_ok,
+                "verdict": ad.get("verdict"),
+                "high_severity_count": ad.get("high_severity_count"),
+            }
+            if not a_ok:
+                all_aud_ok = False
+        c5_ok = all_aud_ok
+        audit_summary = {"multi_finalist": True, "per_finalist": per_audit}
         if c5_ok:
             state["final_audit_passed"] = True
             state["final_audit_exp_id"] = best_id
-    elif state.get("final_audit_passed") and state.get("final_audit_exp_id") == best_id and best_id:
-        c5_ok = True
-        audit_summary = {"cached": True, "exp_id": best_id}
 
     checks["final_redteam_audit_passed"] = {"ok": c5_ok, "audit": audit_summary}
     if not c5_ok:
@@ -228,6 +327,28 @@ def main() -> int:
     if not rb_required:
         c7_ok = True
         rb_summary: Dict[str, Any] = {"required": False, "note": "classic_csv mode without runtime report; optional."}
+    elif len(target_exp_ids) > 1:
+        per_rb: Dict[str, Any] = {}
+        all_rb_ok = True
+        for eid in target_exp_ids:
+            ep_rb = comp_dir / "experiments" / eid / "runtime_budget_report.json"
+            if not ep_rb.exists() and args.runtime_report_json and eid == best_id:
+                ep_rb = pathlib.Path(args.runtime_report_json).resolve()
+            if not ep_rb.exists():
+                all_rb_ok = False
+                per_rb[eid] = {"ok": False, "error": "MISSING_RUNTIME_BUDGET_REPORT"}
+                continue
+            rb_d = cio.load_json(ep_rb)
+            r_ok = bool(rb_d.get("passed", False) and rb_d.get("status") == "PASS")
+            per_rb[eid] = {
+                "ok": r_ok,
+                "status": rb_d.get("status"),
+                "utilization_ratio": (rb_d.get("projection") or {}).get("utilization_ratio"),
+            }
+            if not r_ok:
+                all_rb_ok = False
+        c7_ok = all_rb_ok
+        rb_summary = {"required": True, "multi_finalist": True, "per_finalist": per_rb}
     elif rb_path is None or not rb_path.exists():
         c7_ok = False
         rb_summary = {"required": True, "error": "MISSING_RUNTIME_BUDGET_REPORT: run scripts/runtime_budget_check.py"}
@@ -253,7 +374,24 @@ def main() -> int:
     chaos_ok = True
     chaos_summary: Dict[str, Any] = {"required": chaos_required}
     if chaos_required:
-        if chaos_path is None or not chaos_path.exists():
+        if len(target_exp_ids) > 1:
+            per_ch: Dict[str, Any] = {}
+            all_ch_ok = True
+            for eid in target_exp_ids:
+                cp = comp_dir / "experiments" / eid / "chaos_test_report.json"
+                if not cp.exists():
+                    all_ch_ok = False
+                    per_ch[eid] = {"ok": False, "error": "MISSING_CHAOS_TEST_REPORT"}
+                    continue
+                cd = cio.load_json(cp)
+                co = bool(cd.get("passed", False))
+                per_ch[eid] = {"ok": co, "status": cd.get("status")}
+                if not co:
+                    all_ch_ok = False
+            chaos_ok = all_ch_ok
+            chaos_summary["multi_finalist"] = True
+            chaos_summary["per_finalist"] = per_ch
+        elif chaos_path is None or not chaos_path.exists():
             chaos_ok = False
             chaos_summary["error"] = "MISSING_CHAOS_TEST_REPORT: run scripts/kernel_chaos_test.py"
         else:
@@ -305,10 +443,10 @@ def main() -> int:
             lb_ok = bool(state.get("lockbox_passed"))
             lb_info["cached_result"] = state.get("lockbox_result")
         elif args.open_lockbox:
-            # Guard: only open lockbox once checks 1-5 and runtime budget are green!
-            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok and c7_ok):
+            # Guard: only open lockbox once checks 1-5, runtime budget, and arena (if enabled) are ALL green!
+            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok and c7_ok and arena_ok):
                 lb_ok = False
-                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5 & runtime_budget_verified must ALL pass before opening the 10% Lockbox."
+                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5, runtime_budget_verified, and arena_selection_passed (if enabled) must ALL pass before opening the 10% Lockbox."
             else:
                 opens_used = int(state.get("lockbox_opens_used", 0))
                 max_opens = int(lockbox.get("max_opens", val_cfg.get("lockbox_max_opens", 1)))
@@ -327,6 +465,30 @@ def main() -> int:
                     lb_delta = cio.signed_delta(lb_best, lb_anchor, higher_is_better)
                     lb_passed = lb_delta > 0.0
 
+                    per_finalist_lb: Dict[str, Any] = {}
+                    if len(target_exp_ids) > 1:
+                        all_fin_lb_ok = True
+                        for eid in target_exp_ids:
+                            ep = comp_dir / "experiments" / eid / "eval_report.json"
+                            oof_p_str = cio.load_json(ep).get("oof_path") if ep.exists() else None
+                            oof_p = pathlib.Path(str(oof_p_str)) if oof_p_str else (comp_dir / "experiments" / eid / "oof_pred.npy")
+                            if not oof_p.exists():
+                                all_fin_lb_ok = False
+                                per_finalist_lb[eid] = {"passed": False, "error": "MISSING_OOF"}
+                                continue
+                            f_oof = cio.load_array(oof_p)
+                            f_sc = float(metric_mod.compute_metric(y_true[lb_idx], f_oof[lb_idx]))
+                            f_d = cio.signed_delta(f_sc, lb_anchor, higher_is_better)
+                            f_ok = f_d > 0.0
+                            per_finalist_lb[eid] = {
+                                "lockbox_score": round(f_sc, 6),
+                                "lockbox_delta_vs_anchor": round(f_d, 6),
+                                "passed": f_ok,
+                            }
+                            if not f_ok:
+                                all_fin_lb_ok = False
+                        lb_passed = bool(lb_passed and all_fin_lb_ok)
+
                     lb_res = {
                         "opened_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         "exp_id": best_id,
@@ -336,6 +498,8 @@ def main() -> int:
                         "lockbox_delta_vs_anchor": lb_delta,
                         "passed": lb_passed,
                     }
+                    if per_finalist_lb:
+                        lb_res["per_finalist"] = per_finalist_lb
                     state["lockbox_opened"] = True
                     state["lockbox_opens_used"] = opens_used + 1
                     state["lockbox_opened_exp_id"] = best_id

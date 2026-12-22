@@ -45,7 +45,7 @@ LOCKED_SHELL_WRITE_PATTERNS = [
 ]
 
 LEDGER_SHELL_TAMPER_PATTERNS = [
-    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler)\.json)",
+    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler|shelved_branches|arena_report)\.json)",
 ]
 
 # Catastrophic host commands that should still prompt the user (`ask`) rather than auto-allow.
@@ -60,6 +60,10 @@ DESTRUCTIVE_ASK_PATTERNS = [
 ALLOWED_LEDGER_SCRIPTS = (
     "evaluate.py",
     "verify_exp.py",
+    "gate_exp.py",
+    "arena_select.py",
+    "handoff_snapshot.py",
+    "data_inventory.py",
     "cv_lb_check.py",
     "lb_ruler.py",
     "check_graduation.py",
@@ -80,6 +84,8 @@ MACHINE_LEDGER_SUFFIXES = (
     "/state/loop_state.json",
     "/state/lb_ruler.json",
     "/state/loop_owner.json",
+    "/state/shelved_branches.json",
+    "/state/arena_report.json",
 )
 
 # Scripts whose execution binds the calling conversationId as the active Kaggle loop owner.
@@ -87,8 +93,12 @@ OWNER_BINDING_SCRIPTS = (
     "init_competition.sh",
     "seal_locked.py",
     "lockbox_split.py",
+    "data_inventory.py",
     "dispatch_codex.sh",
     "audit_codex.sh",
+    "gate_exp.py",
+    "arena_select.py",
+    "handoff_snapshot.py",
     "verify_exp.py",
     "evaluate.py",
     "param_sweep.py",

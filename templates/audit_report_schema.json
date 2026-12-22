@@ -17,7 +17,7 @@
     "exp_id": { "type": "string" },
     "audit_mode": {
       "type": "string",
-      "enum": ["suspicious_jump", "pipeline_change", "final_graduation"]
+      "enum": ["pre_exec_leakage", "suspicious_jump", "pipeline_change", "final_graduation"]
     },
     "verdict": {
       "type": "string",

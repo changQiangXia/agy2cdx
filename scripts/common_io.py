@@ -461,3 +461,85 @@ def spearman_rho(x: Sequence[float], y: Sequence[float]) -> float:
     if float(np.std(rx)) < 1e-12 or float(np.std(ry)) < 1e-12:
         return 0.0
     return round(float(np.corrcoef(rx, ry)[0, 1]), 6)
+
+
+def load_domain_slices(comp_dir: pathlib.Path, cfg: Dict[str, Any]) -> Dict[str, np.ndarray]:
+    """Optionally load domain slice columns declared in `competition_config.json['slice_cols']` from locked/folds.csv."""
+    slice_cols = cfg.get("slice_cols") or []
+    if not slice_cols:
+        return {}
+    folds_rel = cfg.get("locked_files", {}).get("folds", "locked/folds.csv")
+    folds_path = comp_dir / folds_rel
+    if not folds_path.exists() or folds_path.suffix != ".csv":
+        return {}
+
+    cols_data: Dict[str, List[str]] = {c: [] for c in slice_cols}
+    with folds_path.open(newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        available = set(reader.fieldnames or [])
+        active_cols = [c for c in slice_cols if c in available]
+        if not active_cols:
+            return {}
+        for row in reader:
+            for c in active_cols:
+                cols_data[c].append(str(row.get(c, "")).strip())
+    return {c: np.asarray(cols_data[c]) for c in active_cols}
+
+
+def domain_slice_metrics_and_check(
+    y_true: np.ndarray,
+    base_oof: Optional[np.ndarray],
+    cand_oof: np.ndarray,
+    domain_slices: Dict[str, np.ndarray],
+    metric_fn: Callable[[Sequence[float], Sequence[float]], float],
+    higher_is_better: bool,
+    min_slice_samples: int = 20,
+    max_slice_rel_drop: float = 0.015,
+) -> Dict[str, Any]:
+    """Compute per-domain-slice scores (for lb_ruler watch_slices) and optional non-degradation check."""
+    if not domain_slices:
+        return {"enabled": False, "passed": True, "scores": {}, "deltas": {}, "severe_drops": []}
+
+    scores: Dict[str, float] = {}
+    deltas: Dict[str, float] = {}
+    severe_drops: List[Dict[str, Any]] = []
+
+    for col, vals in domain_slices.items():
+        for uniq in sorted(set(str(v) for v in vals)):
+            mask = vals == uniq
+            cnt = int(np.sum(mask))
+            if cnt < min_slice_samples:
+                continue
+            key = f"{col}={uniq}"
+            ys, cs = y_true[mask], cand_oof[mask]
+            try:
+                c_sc = float(metric_fn(ys, cs))
+            except Exception:
+                continue
+            scores[key] = round(c_sc, 6)
+            if base_oof is not None:
+                try:
+                    b_sc = float(metric_fn(ys, base_oof[mask]))
+                    d = signed_delta(c_sc, b_sc, higher_is_better)
+                    deltas[key] = round(d, 6)
+                    rel_drop = (-d) / max(abs(b_sc), 1e-6) if d < 0.0 else 0.0
+                    if rel_drop > max_slice_rel_drop:
+                        severe_drops.append({
+                            "slice": key,
+                            "n": cnt,
+                            "base_score": round(b_sc, 6),
+                            "cand_score": round(c_sc, 6),
+                            "signed_delta": round(d, 6),
+                            "rel_drop": round(rel_drop, 6),
+                        })
+                except Exception:
+                    pass
+
+    return {
+        "enabled": True,
+        "n_slices": len(scores),
+        "scores": scores,
+        "deltas": deltas,
+        "severe_drops": severe_drops,
+        "passed": len(severe_drops) == 0,
+    }

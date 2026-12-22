@@ -1597,6 +1597,440 @@ def test_high_anchor_delicate_regime(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_unified_gate_genealogy_memory_and_handoff(tmp_root: pathlib.Path) -> None:
+    print("[TEST 17] Unified gate_exp.py, Genealogy, Gentle Mono-Loop Advisory, Shelved Branches & k=5 Handoff...")
+    comp_dir = tmp_root / "v3_gate_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "v3-gate-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(701)
+    n = 1500
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i])])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(200):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n)
+    anchor_oof = y_true + noise
+    anchor_test = rng.normal(10.0, 2.0, size=200)
+    p_idx = np.arange(50, dtype=np.int64)
+
+    def run_gated(exp_id: str, oof: np.ndarray, action_tag: str, parent: str = "", is_anchor: bool = False):
+        ed = comp_dir / "experiments" / exp_id
+        ed.mkdir(parents=True, exist_ok=True)
+        np.save(ed / "oof_pred.npy", oof)
+        np.save(ed / "test_pred.npy", anchor_test)
+        np.save(ed / "parity_val_indices.npy", p_idx)
+        np.save(ed / "parity_val_pred.npy", oof[p_idx])
+        cmd = [
+            sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", exp_id,
+            "--oof", str(ed / "oof_pred.npy"), "--test", str(ed / "test_pred.npy"),
+            "--action-tag", action_tag, "--hypothesis", f"test {exp_id}",
+        ]
+        if is_anchor:
+            cmd.append("--is-anchor")
+        else:
+            cmd += ["--parity-pred", str(ed / "parity_val_pred.npy"), "--parity-idx", str(ed / "parity_val_indices.npy")]
+        if parent:
+            cmd += ["--parent-exp", parent]
+        r = run(cmd)
+        assert r.returncode == 0, f"gate_exp failed for {exp_id}: {r.stdout}\n{r.stderr}"
+        return json.loads(r.stdout)
+
+    # Anchor + 5 experiments (triggers k=5 handoff snapshot automatically on the 5th!)
+    run_gated("exp_000_anchor", anchor_oof, "anchor", is_anchor=True)
+    g1 = run_gated("exp_001_good", y_true + 0.992 * noise, "postprocess", parent="exp_000_anchor")
+    assert g1["final_verdict"] == "VERIFIED_BEST"
+
+    # 3 consecutive rejected postprocess attempts (one with worst-fold degradation -> auto-logged to lessons_negative.md!)
+    bad_fold_oof = (y_true + 0.992 * noise).copy()
+    bad_fold_oof[folds == 0] += 0.35 * noise[folds == 0]
+    g2 = run_gated("exp_002_rej_wf", bad_fold_oof, "postprocess", parent="exp_001_good")
+    assert g2["final_verdict"] == "REJECT"
+    g3 = run_gated("exp_003_rej_2", y_true + 1.01 * noise, "postprocess", parent="exp_001_good")
+    assert g3["final_verdict"] == "REJECT"
+    g4 = run_gated("exp_004_rej_3", y_true + 1.02 * noise, "postprocess", parent="exp_001_good")
+    assert g4["final_verdict"] == "REJECT"
+    assert g4.get("mono_loop_advisory"), f"Expected gentle mono_loop_advisory after 3 consecutive rejected postprocess runs: {g4}"
+
+    # Shelve a branch + add manual negative lesson
+    r_sh = run([
+        sys.executable, str(SCRIPTS_DIR / "handoff_snapshot.py"),
+        "--comp-dir", str(comp_dir), "--shelve", "--exp-id", "exp_001_good", "--reason", "备选轻量后处理分支",
+    ])
+    assert r_sh.returncode == 0, r_sh.stderr
+    r_neg = run([
+        sys.executable, str(SCRIPTS_DIR / "handoff_snapshot.py"),
+        "--comp-dir", str(comp_dir), "--add-negative", "硬截断尾部概率会导致单折退化",
+    ])
+    assert r_neg.returncode == 0
+
+    # 5th experiment via gate_exp.py -> MUST auto-refresh state/handoff_snapshot.md (and NOT hard-block despite mono_loop_advisory!)
+    g5 = run_gated("exp_005_ensemble", y_true + 0.985 * noise, "ensemble", parent="exp_001_good")
+    assert g5["final_verdict"] == "VERIFIED_BEST"
+    assert g5.get("handoff_snapshot_refreshed") is True
+    handoff_p = comp_dir / "state" / "handoff_snapshot.md"
+    assert handoff_p.exists() and "备选轻量后处理分支" in handoff_p.read_text(encoding="utf-8")
+
+    # Verify dispatch_codex.sh --dry-run injects scoped memory pack + lessons_negative.md
+    spec_p = comp_dir / "tasks" / "spec_006.md"
+    spec_p.write_text("# Next experiment spec\n", encoding="utf-8")
+    r_disp = run([
+        "bash", str(SCRIPTS_DIR / "dispatch_codex.sh"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_006_next",
+        "--task-spec", str(spec_p), "--parent-exp", "exp_001_good", "--dry-run",
+    ])
+    assert r_disp.returncode == 0, r_disp.stderr
+    disp_out = json.loads(r_disp.stdout)
+    assert disp_out["scoped_memory_injected"] is True
+    prompt_txt = pathlib.Path(disp_out["prompt_file"]).read_text(encoding="utf-8")
+    assert "exp_002_rej_wf" in prompt_txt and "硬截断尾部概率会导致单折退化" in prompt_txt
+    print("  -> PASS")
+
+
+def test_optional_domain_slices_and_watch_slices(tmp_root: pathlib.Path) -> None:
+    print("[TEST 18] Optional Domain-Slice Non-Degradation & Qualitative watch_slices...")
+    comp_dir = tmp_root / "domain_slice_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "domain-slice-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    cfg_p = comp_dir / "competition_config.json"
+    cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+    cfg["slice_cols"] = ["season"]
+    cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    rng = np.random.default_rng(802)
+    n = 1500
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    seasons = np.array(["spring", "summer", "winter"])[np.arange(n) % 3]
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold", "season"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i]), seasons[i]])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(200):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n)
+    anchor_oof = y_true + noise
+    anchor_test = rng.normal(10.0, 2.0, size=200)
+    p_idx = np.arange(50, dtype=np.int64)
+
+    def eval_exp(eid: str, oof: np.ndarray, is_anchor: bool = False):
+        ed = comp_dir / "experiments" / eid
+        ed.mkdir(parents=True, exist_ok=True)
+        np.save(ed / "oof_pred.npy", oof)
+        np.save(ed / "test_pred.npy", anchor_test)
+        np.save(ed / "parity_val_indices.npy", p_idx)
+        np.save(ed / "parity_val_pred.npy", oof[p_idx])
+        cmd = [
+            sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", eid,
+            "--oof", str(ed / "oof_pred.npy"), "--test", str(ed / "test_pred.npy"),
+            "--action-tag", "postprocess", "--hypothesis", eid,
+        ]
+        if is_anchor:
+            cmd.append("--is-anchor")
+        else:
+            cmd += ["--parity-pred", str(ed / "parity_val_pred.npy"), "--parity-idx", str(ed / "parity_val_indices.npy")]
+        r = run(cmd)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)["steps"]["evaluate"]["output"]
+
+    eval_exp("exp_000_anchor", anchor_oof, is_anchor=True)
+
+    # Case A: Candidate improves summer & winter strongly, but severely degrades season=spring (>1.5%) -> DOMAIN_SLICE_DEGRADATION!
+    bad_spring = anchor_oof.copy()
+    bad_spring[seasons != "spring"] = y_true[seasons != "spring"] + 0.90 * noise[seasons != "spring"]
+    bad_spring[seasons == "spring"] = y_true[seasons == "spring"] + 1.08 * noise[seasons == "spring"]
+    ev_bad = eval_exp("exp_001_bad_spring", bad_spring)
+    assert ev_bad["verdict"] == "REJECT"
+    assert any("DOMAIN_SLICE_DEGRADATION" in r for r in ev_bad["reject_reasons"]), f"Expected DOMAIN_SLICE_DEGRADATION: {ev_bad}"
+
+    # Case B: Log 4 historical LB probes where public_lb tracks season=spring perfectly -> watch_slices MUST detect season=spring!
+    anchors_p = comp_dir / "registry" / "lb_anchors.jsonl"
+    probe_scales = [
+        ("probe_1", 1.00, 0.95, 1.00),
+        ("probe_2", 0.96, 1.00, 0.96),
+        ("probe_3", 0.92, 0.90, 0.92),
+        ("probe_4", 0.88, 1.05, 0.88),
+    ]
+    for pid, sp_s, su_s, lb_val in probe_scales:
+        poof = anchor_oof.copy()
+        poof[seasons == "spring"] = y_true[seasons == "spring"] + sp_s * noise[seasons == "spring"]
+        poof[seasons == "summer"] = y_true[seasons == "summer"] + su_s * noise[seasons == "summer"]
+        ed = comp_dir / "experiments" / pid
+        ed.mkdir(parents=True, exist_ok=True)
+        np.save(ed / "oof_pred.npy", poof)
+        np.save(ed / "test_pred.npy", anchor_test)
+        # Write minimal eval_report with fold_scores and domain_slice_scores via evaluate
+        np.save(ed / "parity_val_indices.npy", p_idx)
+        np.save(ed / "parity_val_pred.npy", poof[p_idx])
+        eval_exp(pid, poof)
+        ev_p = json.loads((ed / "eval_report.json").read_text(encoding="utf-8"))
+        rec = {
+            "timestamp_utc": "2026-12-23T00:00:00+00:00",
+            "exp_id": pid,
+            "local_cv": ev_p["overall_cv"],
+            "public_lb": lb_val,
+            "status": "SCORED",
+        }
+        with anchors_p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+
+    r_cal = run([sys.executable, str(SCRIPTS_DIR / "lb_ruler.py"), "--comp-dir", str(comp_dir), "--calibrate"])
+    assert r_cal.returncode == 0, r_cal.stderr
+    ruler = json.loads(r_cal.stdout)
+    assert ruler["status"] == "CALIBRATED"
+    assert "season=spring" in (ruler.get("watch_slices") or []), f"Expected season=spring in watch_slices: {ruler}"
+
+    # Candidate that slightly degrades watch_slice season=spring (+0.8% RMSE vs best_oof_cur, below 1.5% general cap) while improving summer/winter -> WATCH_SLICE_DEGRADATION!
+    state = json.loads((comp_dir / "state" / "loop_state.json").read_text(encoding="utf-8"))
+    best_oof_cur = np.load(state["best_oof_path"])
+    ws_bad = best_oof_cur.copy()
+    ws_bad[seasons != "spring"] = y_true[seasons != "spring"] + 0.70 * noise[seasons != "spring"]
+    ws_bad[seasons == "spring"] = y_true[seasons == "spring"] + 1.008 * (best_oof_cur[seasons == "spring"] - y_true[seasons == "spring"])
+    ev_ws = eval_exp("exp_002_watch_slice_drop", ws_bad)
+    assert ev_ws["verdict"] == "REJECT"
+    assert any("WATCH_SLICE_DEGRADATION" in r for r in ev_ws["reject_reasons"]), f"Expected WATCH_SLICE_DEGRADATION: {ev_ws}"
+
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0, r_rep.stderr
+    assert "重点业务切片" in r_rep.stdout and "特定业务切片明显掉分" in r_rep.stdout
+    print("  -> PASS")
+
+
+def test_data_inventory_and_pre_exec_leakage(tmp_root: pathlib.Path) -> None:
+    print("[TEST 19] Phase-0 data_inventory.py & pre_exec_leakage Audit Mode...")
+    comp_dir = tmp_root / "inv_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "inv-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    data_dir = comp_dir / "data"
+    (data_dir / "train.csv").write_text("id,f1,target\n0,1.0,2.0\n", encoding="utf-8")
+    (data_dir / "test.csv").write_text("id,f1\n0,1.1\n", encoding="utf-8")
+    (data_dir / "sample_submission.csv").write_text("id,target\n0,0.0\n", encoding="utf-8")
+    (data_dir / "store_metadata.csv").write_text("store_id,region,size\n1,north,100\n", encoding="utf-8")
+    (data_dir / "extra_lookup.parquet").write_bytes(b"PAR1dummy")
+    (data_dir / "images").mkdir(exist_ok=True)
+    (data_dir / "images" / "a.png").write_bytes(b"png")
+
+    r_inv = run([sys.executable, str(SCRIPTS_DIR / "data_inventory.py"), "--comp-dir", str(comp_dir)])
+    assert r_inv.returncode == 0, r_inv.stderr
+    inv = json.loads(r_inv.stdout)
+    assert inv["has_auxiliary_assets"] is True
+    aux_names = {a["file"] for a in inv["auxiliary_files"]}
+    assert "store_metadata.csv" in aux_names and "extra_lookup.parquet" in aux_names
+    meta_entry = [a for a in inv["auxiliary_files"] if a["file"] == "store_metadata.csv"][0]
+    assert meta_entry["columns_preview"] == ["store_id", "region", "size"]
+    assert inv["subdirectories"].get("images") == 1
+
+    # Test audit_codex.sh --mode pre_exec_leakage --dry-run
+    train_py = comp_dir / "experiments" / "exp_pipe" / "train.py"
+    train_py.parent.mkdir(parents=True, exist_ok=True)
+    train_py.write_text("import numpy as np\n# dummy training pipeline\n", encoding="utf-8")
+    out_aud = train_py.parent / "pre_leak.json"
+    r_aud = run([
+        "bash", str(SCRIPTS_DIR / "audit_codex.sh"),
+        "--mode", "pre_exec_leakage", "--comp-dir", str(comp_dir),
+        "--exp-id", "exp_pipe", "--script-path", str(train_py),
+        "--out", str(out_aud), "--dry-run",
+    ])
+    assert r_aud.returncode == 0, r_aud.stderr
+    aud_obj = json.loads(out_aud.read_text(encoding="utf-8"))
+    assert aud_obj["audit_mode"] == "pre_exec_leakage" and aud_obj["verdict"] == "AUDIT_PASS"
+
+    # Verify extract_codex_json.py handles pre_exec_leakage & enforces high_severity > 0 -> AUDIT_FAIL
+    raw_txt = tmp_root / "raw_pre_leak.txt"
+    raw_txt.write_text(
+        "<think>Found scaler fit before split!</think>\n"
+        "```json\n"
+        '{"exp_id": "exp_pipe", "audit_mode": "pre_exec_leakage", "verdict": "AUDIT_PASS", "high_severity_count": 1, "medium_severity_count": 0, "findings": [], "falsification_tests_proposed_or_run": [], "summary": "leak"}\n'
+        "```\n",
+        encoding="utf-8",
+    )
+    ext_out = tmp_root / "ext_pre_leak.json"
+    r_ext = run([
+        sys.executable, str(SCRIPTS_DIR / "extract_codex_json.py"),
+        "--raw", str(raw_txt), "--out", str(ext_out), "--mode", "pre_exec_leakage",
+    ])
+    assert r_ext.returncode == 0, r_ext.stderr
+    ext_obj = json.loads(ext_out.read_text(encoding="utf-8"))
+    assert ext_obj["verdict"] == "AUDIT_FAIL", f"Expected high_severity > 0 downgrade to AUDIT_FAIL: {ext_obj}"
+    print("  -> PASS")
+
+
+def test_3x_to_x_arena_tournament_and_multi_finalist_graduation(tmp_root: pathlib.Path) -> None:
+    print("[TEST 20] 3x-to-x Arena Tournament (Pool Check, Anti-Clone, Diversity Tie-Break & Multi-Finalist Graduation)...")
+    comp_dir = tmp_root / "arena_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "arena-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+        "--target-candidates", "2",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(909)
+    n = 6000  # enables 10% Lockbox!
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i])])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(300):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise1 = rng.normal(0.0, 1.0, size=n)
+    noise2 = rng.normal(0.0, 1.0, size=n)  # orthogonal residual source for diverse ensemble contender
+    anchor_oof = y_true + noise1
+    anchor_test = rng.normal(10.0, 2.0, size=300)
+    p_idx = np.arange(80, dtype=np.int64)
+
+    def register(eid: str, oof: np.ndarray, action_tag: str, is_anchor: bool = False):
+        ed = comp_dir / "experiments" / eid
+        ed.mkdir(parents=True, exist_ok=True)
+        np.save(ed / "oof_pred.npy", oof)
+        np.save(ed / "test_pred.npy", anchor_test)
+        np.save(ed / "parity_val_indices.npy", p_idx)
+        np.save(ed / "parity_val_pred.npy", oof[p_idx])
+        cmd = [
+            sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", eid,
+            "--oof", str(ed / "oof_pred.npy"), "--test", str(ed / "test_pred.npy"),
+            "--action-tag", action_tag, "--hypothesis", eid,
+        ]
+        if is_anchor:
+            cmd.append("--is-anchor")
+        else:
+            cmd += ["--parity-pred", str(ed / "parity_val_pred.npy"), "--parity-idx", str(ed / "parity_val_indices.npy")]
+        r = run(cmd)
+        assert r.returncode == 0, f"gate_exp failed for {eid}: {r.stdout}\n{r.stderr}"
+
+    register("exp_000_anchor", anchor_oof, "anchor", is_anchor=True)
+
+    # First 3 challengers + 1 exact duplicate clone -> pool has only 3 valid (< 3*2 = 6)!
+    # Realistic <2% gains (avoiding suspicious-jump flag) with c2 vs c3 tied in RMSE (~0.990) while c3 is much more diverse!
+    oof_c1 = y_true + 0.982 * noise1  # #1 clear champion (postprocess, ~1.8% gain)
+    oof_c2 = y_true + 0.986 * noise1  # #2a same family as c1 (corr = 1.0000 with c1)
+    oof_c3 = y_true + 0.960 * noise1 + 0.225 * noise2  # #2b diverse ensemble (~same RMSE ~0.986 as c2, z>4 vs anchor, lower corr ~0.9949 with c1!)
+    register("exp_001_pp_champ", oof_c1, "postprocess")
+    register("exp_002_pp_similar", oof_c2, "postprocess")
+    register("exp_003_ens_diverse", oof_c3, "ensemble")
+    register("exp_dup_clone", oof_c1.copy(), "postprocess")  # exact clone of c1 -> must NOT count toward 6!
+
+    r_insuff = run([sys.executable, str(SCRIPTS_DIR / "arena_select.py"), "--comp-dir", str(comp_dir), "--target-x", "2"])
+    assert r_insuff.returncode != 0
+    ar_insuff = json.loads(r_insuff.stdout)
+    assert ar_insuff["status"] == "POOL_INSUFFICIENT"
+    assert ar_insuff["n_valid_challengers"] == 3 and ar_insuff["shortfall"] == 3
+    assert any(x["exp_id"] == "exp_dup_clone" and "DUPLICATE_CLONE" in x["reason"] for x in ar_insuff["invalid_or_clone_contenders"])
+
+    # Incubate 3 more distinct challengers to reach 6 valid contenders (>= 3*2)!
+    bad_fold = (y_true + 0.990 * noise1).copy()
+    bad_fold[folds == 0] = y_true[folds == 0] + 1.06 * noise1[folds == 0]  # degrades Fold 0 -> ELIMINATED
+    oof_c5 = y_true + 0.993 * noise1  # beats anchor cleanly, weaker than c1/c2/c3
+    oof_c6 = y_true + 1.03 * noise1  # worse than anchor -> ELIMINATED
+    register("exp_004_bad_fold", bad_fold, "surgical")
+    register("exp_005_calib", oof_c5, "calibration")
+    register("exp_006_no_gain", oof_c6, "feature")
+
+    r_arena = run([sys.executable, str(SCRIPTS_DIR / "arena_select.py"), "--comp-dir", str(comp_dir), "--target-x", "2"])
+    assert r_arena.returncode == 0, f"Arena should pass with 6 valid challengers: {r_arena.stdout}\n{r_arena.stderr}"
+    ar = json.loads(r_arena.stdout)
+    assert ar["status"] == "ARENA_PASS" and ar["passed"] is True
+    assert ar["n_valid_challengers"] == 6 and ar["n_qualified"] == 4
+    assert ar["selected_exp_ids"][0] == "exp_001_pp_champ", f"Expected c1 as #1 Champion: {ar['selected_exp_ids']}"
+    assert ar["selected_exp_ids"][1] == "exp_003_ens_diverse", (
+        f"Expected diverse ensemble c3 to win Slot #2 tie-break over near-clone c2: {ar['selected_finalists']}"
+    )
+    elim_ids = {e["exp_id"] for e in ar["eliminated_contenders"]}
+    assert "exp_004_bad_fold" in elim_ids and "exp_006_no_gain" in elim_ids
+
+    # Check multi-finalist graduation: MUST fail if only #1 has final_audit.json!
+    for eid in ("exp_001_pp_champ",):
+        (comp_dir / "experiments" / eid / "final_audit.json").write_text(json.dumps({
+            "exp_id": eid, "audit_mode": "final_graduation", "verdict": "AUDIT_PASS",
+            "high_severity_count": 0, "medium_severity_count": 0, "findings": [],
+            "falsification_tests_proposed_or_run": ["ok"], "summary": "clean",
+        }), encoding="utf-8")
+    r_g_fail = run([
+        sys.executable, str(SCRIPTS_DIR / "check_graduation.py"),
+        "--comp-dir", str(comp_dir), "--single-step", "--open-lockbox",
+    ])
+    assert r_g_fail.returncode != 0
+    gf = json.loads(r_g_fail.stdout)
+    assert "final_redteam_audit_passed" in gf["missing_checks"], f"Missing 2nd finalist audit must block graduation: {gf}"
+
+    # Now audit 2nd finalist too -> single-shot Lockbox opens ONCE, validates BOTH finalists, and reaches GRADUATION_PASS!
+    (comp_dir / "experiments" / "exp_003_ens_diverse" / "final_audit.json").write_text(json.dumps({
+        "exp_id": "exp_003_ens_diverse", "audit_mode": "final_graduation", "verdict": "AUDIT_PASS",
+        "high_severity_count": 0, "medium_severity_count": 0, "findings": [],
+        "falsification_tests_proposed_or_run": ["ok"], "summary": "clean",
+    }), encoding="utf-8")
+    r_g_pass = run([
+        sys.executable, str(SCRIPTS_DIR / "check_graduation.py"),
+        "--comp-dir", str(comp_dir), "--single-step", "--open-lockbox",
+    ])
+    assert r_g_pass.returncode == 0, f"Multi-finalist graduation should pass: {r_g_pass.stdout}\n{r_g_pass.stderr}"
+    gp = json.loads(r_g_pass.stdout)
+    assert gp["graduation_status"] == "GRADUATION_PASS"
+    lb_per_fin = gp["checks"]["lockbox_and_cv_lb_aligned"]["details"]["opened_now"]["per_finalist"]
+    assert lb_per_fin["exp_001_pp_champ"]["passed"] is True and lb_per_fin["exp_003_ens_diverse"]["passed"] is True
+
+    # Plain-Chinese approval report must display Arena section + BOTH finalists' submit commands!
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0, r_rep.stderr
+    assert "擂台赛淘汰与择优结果（至少 3x 选 x）" in r_rep.stdout
+    assert "等你拍板即可提交（擂台优胜多候选）" in r_rep.stdout
+    assert "exp_001_pp_champ" in r_rep.stdout and "exp_003_ens_diverse" in r_rep.stdout
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -1626,8 +2060,12 @@ def main() -> int:
         test_deepseek_think_extractor_and_smoke(tmp_root)
         test_artifact_manifest_lock(tmp_root)
         test_high_anchor_delicate_regime(tmp_root)
+        test_unified_gate_genealogy_memory_and_handoff(tmp_root)
+        test_optional_domain_slices_and_watch_slices(tmp_root)
+        test_data_inventory_and_pre_exec_leakage(tmp_root)
+        test_3x_to_x_arena_tournament_and_multi_finalist_graduation(tmp_root)
 
-    print("\nALL 16 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 20 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

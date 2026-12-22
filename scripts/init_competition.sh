@@ -3,7 +3,8 @@
 # Usage:
 #   bash scripts/init_competition.sh --slug <slug> --comp-dir <path> \
 #       [--mode classic_csv|code_notebook] [--metric rmse] [--higher-is-better false] \
-#       [--target-col target] [--id-col id] [--n-folds 5] [--data-dir PATH] [--activate]
+#       [--target-col target] [--id-col id] [--n-folds 5] [--data-dir PATH] \
+#       [--target-candidates X] [--delicate-regime] [--activate]
 
 set -euo pipefail
 
@@ -19,6 +20,7 @@ N_FOLDS="5"
 DATA_DIR=""
 ACTIVATE=0
 DELICATE_REGIME=0
+TARGET_CANDIDATES="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -31,10 +33,11 @@ while [[ $# -gt 0 ]]; do
     --id-col) ID_COL="$2"; shift 2 ;;
     --n-folds) N_FOLDS="$2"; shift 2 ;;
     --data-dir) DATA_DIR="$2"; shift 2 ;;
+    --target-candidates) TARGET_CANDIDATES="$2"; shift 2 ;;
     --delicate-regime) DELICATE_REGIME=1; shift ;;
     --activate) ACTIVATE=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/init_competition.sh --slug SLUG --comp-dir DIR [--mode classic_csv|code_notebook] [--metric NAME] [--higher-is-better true|false] [--delicate-regime] [--activate]"
+      echo "Usage: bash scripts/init_competition.sh --slug SLUG --comp-dir DIR [--mode classic_csv|code_notebook] [--metric NAME] [--higher-is-better true|false] [--target-candidates X] [--delicate-regime] [--activate]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -54,7 +57,7 @@ mkdir -p "${COMP_DIR}"/{data,locked,backbones,public_audits,experiments,registry
 
 cp -n "${REPO_ROOT}/templates/metric_template.py" "${COMP_DIR}/locked/metric.py" || true
 
-python3 - "${REPO_ROOT}" "${COMP_DIR}" "${SLUG}" "${MODE}" "${METRIC}" "${HIGHER_IS_BETTER}" "${TARGET_COL}" "${ID_COL}" "${N_FOLDS}" "${DATA_DIR}" "${DELICATE_REGIME}" <<'PY'
+python3 - "${REPO_ROOT}" "${COMP_DIR}" "${SLUG}" "${MODE}" "${METRIC}" "${HIGHER_IS_BETTER}" "${TARGET_COL}" "${ID_COL}" "${N_FOLDS}" "${DATA_DIR}" "${DELICATE_REGIME}" "${TARGET_CANDIDATES}" <<'PY'
 import datetime
 import json
 import pathlib
@@ -72,7 +75,8 @@ import sys
     n_folds_str,
     data_dir,
     delicate_str,
-) = sys.argv[1:12]
+    target_cands_str,
+) = sys.argv[1:13]
 
 comp_dir = pathlib.Path(comp_dir_str).resolve()
 tpl = json.loads((pathlib.Path(repo_root) / "templates" / "competition_config.json").read_text(encoding="utf-8"))
@@ -87,6 +91,12 @@ tpl["n_folds"] = int(n_folds_str)
 tpl["data_dir"] = data_dir
 tpl["sample_submission_path"] = str(pathlib.Path(data_dir) / "sample_submission.csv")
 tpl.setdefault("delicate_regime", {})["enabled"] = (delicate_str == "1")
+target_x = int(target_cands_str or "0")
+if target_x >= 1:
+    ar = tpl.setdefault("arena", {})
+    ar["enabled"] = True
+    ar["target_x"] = target_x
+    ar.setdefault("min_pool_multiplier", 3)
 
 cfg_path = comp_dir / "competition_config.json"
 if not cfg_path.exists():
@@ -97,6 +107,18 @@ for fname in ("experiments.jsonl", "lb_anchors.jsonl", "public_audits.jsonl"):
     p = comp_dir / "registry" / fname
     if not p.exists():
         p.write_text("", encoding="utf-8")
+
+neg_path = comp_dir / "registry" / "lessons_negative.md"
+if not neg_path.exists():
+    neg_path.write_text(
+        "# 负向踩坑黑名单（什么操作曾失败 / 过拟合 / 拉低线上分）\n\n"
+        "> 每次派发任务给 Codex 时会自动注入本清单尾部，严禁重复踩同一个坑。\n\n",
+        encoding="utf-8",
+    )
+
+shelved_path = comp_dir / "state" / "shelved_branches.json"
+if not shelved_path.exists():
+    shelved_path.write_text("[]\n", encoding="utf-8")
 
 backlog = comp_dir / "registry" / "idea_backlog.md"
 if not backlog.exists():
@@ -141,7 +163,18 @@ if not state_path.exists():
             "sanity_and_parity_verified",
             "final_redteam_audit_passed",
             "lockbox_and_cv_lb_aligned",
-        ] + (["runtime_budget_verified"] if mode == "code_notebook" else []),
+        ] + (["runtime_budget_verified"] if mode == "code_notebook" else [])
+          + (["arena_selection_passed"] if target_x >= 1 else []),
+        "mono_loop_advisory": "",
+        "arena": {
+            "enabled": target_x >= 1,
+            "target_x": target_x if target_x >= 1 else 1,
+            "min_pool_multiplier": 3,
+            "min_pool_required": (target_x * 3) if target_x >= 1 else 3,
+            "status": "PENDING",
+            "passed": False,
+            "selected_exp_ids": [],
+        },
         "circuit_breaker_status": "NONE",
         "report_rendered_for_latest_state": False,
     }

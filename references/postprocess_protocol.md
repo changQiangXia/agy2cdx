@@ -49,7 +49,7 @@ Near the leaderboard frontier, **diminishing marginal returns (边缘效应)** d
    - Lock every single verified micro-gain cleanly (and prune via Stage 4 LOO ablation) before attempting the next — never bundle 4 unrelated changes hoping for a huge jump.
 3. **Monotonic Non-Degradation Gate (Enforced on EVERY Experiment in `evaluate.py`)**:
    - **Zero Worst-Fold Regression**: Never sacrifice one fold to inflate mean CV ("拆东墙补西墙"). `worst_fold_delta` must stay above `-min(max_worst_fold_rel_drop * |best_cv|, 0.5 * delta_vs_best)`.
-   - **Quantile-Slice Non-Degradation**: Across 5 prediction quantile slices (`Q1..Q5`), no slice may suffer a severe relative drop (`> 1.5%`) and at most `40%` of slices may regress slightly.
+   - **Quantile-Slice & Optional Domain-Slice Non-Degradation**: Across 5 prediction quantile slices (`Q1..Q5`), no slice may suffer a severe relative drop (`> 1.5%`) and at most `40%` of slices may regress slightly. If the competition specifies optional `slice_cols` in `competition_config.json` (e.g., `season`, `source`, `category`), `evaluate.py` also checks per-domain-slice non-degradation (`DOMAIN_SLICE_DEGRADATION`) and skips cleanly when `slice_cols` is empty!
    - **Bootstrap Downside Risk Cap**: `p_non_improve <= 0.025` (resampling probability of degradation strictly bounded).
    - **Convex Damping Fallback**: If an idea improves mean CV but trips worst-fold or slice degradation, shrink intervention strength (`pred_damped = (1 - λ) * base + λ * cand`, fitting `λ ∈ (0, 1]` inside Nested CV) or raise the conflict confidence threshold until degradation disappears; if it still degrades, **roll back cleanly**.
 4. **Minimally Invasive Surgery (`--surgical-mode`: 宁可少翻绝不误伤)**:
@@ -60,11 +60,11 @@ Near the leaderboard frontier, **diminishing marginal returns (边缘效应)** d
 Once you organically accumulate `M >= 3` **user-approved** online submissions with real Public LB scores in `registry/lb_anchors.jsonl`, treat them as **qualitative probes** — **do NOT fit brittle numeric `LB = a*CV + b` regressions or numeric fold weights from 4–6 noisy LB points!**
 1. **Four Qualitative Insights Automatically Extracted (`state/lb_ruler.json`)**:
    - **Directional Reliability Grade (`alignment_grade`)**: `高度一致` / `大体一致` / `存在分歧（需谨慎）` from pairwise historical order agreement.
-   - **High-Trust Reference Folds (`watch_folds`)**: Qualitatively identifies which fold(s) historically moved in lockstep with online LB (zero numeric weights fitted!).
+   - **High-Trust Reference Folds & Optional Domain Slices (`watch_folds`, `watch_slices`)**: Qualitatively identifies which fold(s) — and optionally which domain slices when `slice_cols` is configured — historically moved in lockstep with online LB (zero numeric weights fitted!).
    - **CV-LB Gap Trend (`gap_stability`)**: Whether the gap between local CV and online LB stays stable or is widening (early warning of local overfitting).
    - **Effective vs Risky Change Patterns**: Summarizes by `change_type` (e.g. `postprocess`, `surgical`, `ensemble`, `feature`) which kinds of changes transferred online vs backfired.
 2. **Qualitative Guard in `evaluate.py`**:
-   - Rejects candidates that clearly degrade the historically LB-aligned `watch_folds` (`WATCH_FOLD_DEGRADATION`) and attaches plain-Chinese reminders whenever a candidate touches a historically risky `change_type`.
+   - Rejects candidates that clearly degrade historically LB-aligned `watch_folds` (`WATCH_FOLD_DEGRADATION`) or `watch_slices` (`WATCH_SLICE_DEGRADATION`), and attaches plain-Chinese reminders whenever a candidate touches a historically risky `change_type`.
 
 ## 7. Submission Timeout & `< 1 MB` Code-Size Prevention Gate (`scripts/runtime_budget_check.py`)
 Never lose a medal to a Kaggle Notebook Timeout or get rejected by Kaggle's official **1 MB code upload limit**!
@@ -83,7 +83,15 @@ Never lose a medal to a Kaggle Notebook Timeout or get rejected by Kaggle's offi
    - **Artifact SHA-256 Manifest Lock (`scripts/manifest_lock.py`)**: Lock all weights/tables staged for a private Kaggle Dataset into `submission_kernel/artifact_manifest.json` + `_verify_manifest.py` and call `verify_kaggle_artifacts("/kaggle/input/<slug>")` at kernel startup — prevents silently running stale dataset versions!
    - **End-to-End Packaging Parity & Chaos Stress Test (`scripts/kernel_chaos_test.py`)**: Execute the actual packaged `submission_kernel/` offline on (a) real public `test.csv` asserting `max(|sub_pred - best_test_pred|) <= 1e-5` and (b) a synthetic 3× chaos test set (injected NaNs, unseen categories, extremes, shuffled IDs) asserting zero crash, valid ID alignment, zero NaNs, and peak RSS within Kaggle RAM limits!
 
-## 8. Single-Use 10% OOF Lockbox (`N >= 5000`)
-- Never inspect Lockbox scores during iteration.
-- Only after Graduation Checks 1–5 & `runtime_budget_verified` are ALL green (including Codex `final_graduation` `AUDIT_PASS`), run `check_graduation.py --open-lockbox` ONCE.
+## 8. Single-Use 10% OOF Lockbox (`N >= 5000`) & Pre-Execution Pipeline Leakage Gate
+- Never inspect Lockbox scores during iteration or during `3x -> x` Arena selection.
+- **Pre-Execution Leakage Check (ONLY when `touched_pipeline == true`)**: Before burning GPU hours on a custom preprocessing/training script, run `audit_codex.sh --mode pre_exec_leakage --script-path <train.py>` to catch full-data scaler/encoder/TF-IDF fits, early-stopping on scored validation folds, or group/time boundary leaks up front (zero extra steps for pure post-processing!).
+- Only after Graduation Checks 1–5, `runtime_budget_verified`, and `arena_selection_passed` (if enabled) are ALL green (including Codex `final_graduation` `AUDIT_PASS`), run `check_graduation.py --open-lockbox` ONCE.
 - If Lockbox delta vs Anchor is `<= 0`, the loop overfit during search (`LOCKBOX_OVERFIT_REJECTED`). Accept the rejection honestly!
+
+## 9. `3x -> x` Arena Tournament Selection (`scripts/arena_select.py`)
+When incubating `x` submission candidates (configured via `init_competition.sh --target-candidates x`):
+1. **Minimum Pool (`>= 3 * x` Distinct Verified Challengers)**: Every contender entering the arena must pass `verify_exp.py` and produce genuinely distinct OOF predictions (identical no-op clones are excluded as `DUPLICATE_CLONE`).
+2. **Order-Independent Qualification vs Anchor**: Every contender is evaluated freshly against `anchor_oof` on Search OOF (with Bonferroni `--looks` adjusted for pool size), so a strong #2 candidate from another strategy family is never disqualified merely because #1 ran earlier!
+3. **Round-Robin Paired-Bootstrap Finals**: Qualified contenders fight pairwise head-to-head on Search OOF (Lockbox stays 100% sealed!). Slot #1 is always the strongest Arena Champion; for Slots `#2..#x`, when two candidates are statistically tied within head-to-head noise (`win_prob ∈ [0.25, 0.75]`), preference goes to the more diverse strategy (`action_tag`) / lower prediction correlation so your final `x` submissions aren't redundant clones.
+4. **Honest Shortfall**: If fewer than `x` contenders pass all hard gates, `arena_select.py` returns `INSUFFICIENT_QUALIFIED` and never pads slots with broken or overfit candidates.

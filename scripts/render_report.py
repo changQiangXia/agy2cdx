@@ -40,6 +40,7 @@ MISSING_CHECK_CN = {
     "final_redteam_audit_passed": "尚未通过提交前的独立代码挑错复审",
     "lockbox_and_cv_lb_aligned": "尚未通过 10% 留存样本终审，或存在本地与线上方向背离",
     "runtime_budget_verified": "尚未通过防超时、代码体积 <1MB 或乱序/缺失值压测",
+    "arena_selection_passed": "尚未完成至少 3x 选 x 的擂台赛淘汰与择优",
 }
 
 BREAKER_CN = {
@@ -71,6 +72,8 @@ def translate_reason(raw: str) -> str:
     s = str(raw)
     if "WORST_FOLD_DEGRADATION" in s:
         return "某单折明显掉分（不允许拆东墙补西墙）"
+    if "DOMAIN_SLICE_DEGRADATION" in s:
+        return "特定业务切片明显掉分"
     if "SLICE_DEGRADATION" in s:
         return "部分分数段明显掉分"
     if "DOWNSIDE_RISK_TOO_HIGH" in s:
@@ -81,16 +84,26 @@ def translate_reason(raw: str) -> str:
         return "改动的样本里误伤过多（改对率不达标）"
     if "SURGICAL_TEST_RATE_SHIFT" in s:
         return "测试集触发改动的比例与本地偏差过大"
+    if "WATCH_SLICE_DEGRADATION" in s:
+        return "与历史线上最同频的业务切片掉分（线上风险偏高）"
     if "WATCH_FOLD_DEGRADATION" in s or "RULER_DISAGREEMENT" in s:
         return "与历史线上最同频的参考折出现掉分（线上风险偏高）"
     if "SCOPE_CREEP_FAIL" in s or "SILENT_SCOPE_CREEP" in s:
         return "后处理阶段违规改了随机种子、折划分或模型超参"
+    if "REJECT_AUDIT_FAIL" in s:
+        return "未通过独立代码挑错复审"
+    if "PENDING_REDTEAM_AUDIT" in s:
+        return "涨幅偏大或改动核心流程，尚未完成独立挑错复审"
+    if "DUPLICATE_CLONE" in s:
+        return "与已有候选预测完全相同（无效重复凑数）"
     if "plateau_failed" in s:
         return "参数不够稳健（微调即崩或各折参数波动大，疑似过拟合）"
     if "bootstrap_ci_low" in s:
         return "提升幅度未超过随机波动，把握不足"
     if "fold_win_ratio" in s:
         return "变好的折数比例不够高"
+    if "delta_vs_anchor" in s:
+        return "相对初始基线没有达到可靠净提升"
     if "delta_vs_best" in s:
         return "分数没有超过当前最佳方案"
     if "relative_gain=" in s or "median_gain" in s:
@@ -165,6 +178,13 @@ def main() -> int:
         lines.append(
             f"- **防弄巧成拙保障**：所有未通过核验的尝试均已丢弃，完整保留安全底座 `{state.get('safe_preserved_exp_id') or state.get('anchor_exp_id')}` 原貌"
         )
+    if state.get("mono_loop_advisory"):
+        lines.append(f"- **同质动作温和提醒**：{state.get('mono_loop_advisory')}")
+    shelved_p = comp_dir / "state" / "shelved_branches.json"
+    if shelved_p.exists():
+        shelved_list = cio.load_json(shelved_p)
+        if isinstance(shelved_list, list) and shelved_list:
+            lines.append(f"- **暂缓搁置分支池**：已归档 `{len(shelved_list)}` 条有潜力的备用路线（卡分时可随时回溯重启）")
     if missing_cn:
         lines.append(f"- **尚未满足的放行条件**：{'；'.join(missing_cn)}")
     else:
@@ -199,6 +219,13 @@ def main() -> int:
                 lines.append(
                     f"- **高/中/低 5 个分数段检查**：{'✅ 全部稳健' if sl.get('passed') else '⚠️ 有分段明显掉分'}（掉分段数 `{sl.get('degraded_count')}/{sl.get('n_slices')}`，最差段相对回撤 `{float(sl.get('worst_slice_rel_drop', 0))*100:.2f}%`）"
                 )
+            dsl = nd.get("domain_slice_check") or {}
+            if dsl.get("enabled"):
+                bad_d = [x.get("slice") for x in (dsl.get("severe_drops") or [])]
+                bad_d_str = f"（掉分切片：{', '.join(str(x) for x in bad_d)}）" if bad_d else ""
+                lines.append(
+                    f"- **业务切片防退化检查**：{'✅ 全部稳健' if dsl.get('passed') else '⚠️ 存在业务切片掉分'}（共检查 `{dsl.get('n_slices')}` 个切片）{bad_d_str}"
+                )
             if boot:
                 p_deg = float(boot.get("p_non_improve", 1.0)) * 100.0
                 lines.append(
@@ -229,10 +256,13 @@ def main() -> int:
                     lines.append(f"  - *提醒*：{adv}")
             if rl.get("active"):
                 wf = rl.get("watch_folds") or []
+                ws = rl.get("watch_slices") or []
                 wf_deltas = rl.get("watch_fold_deltas") or {}
+                ws_deltas = rl.get("watch_slice_deltas") or {}
                 wf_str = f"重点参考折 {wf} 变化 `{wf_deltas}`" if wf else "按全局方向核对"
+                ws_str = f"｜重点业务切片 {ws} 变化 `{ws_deltas}`" if ws else ""
                 lines.append(
-                    f"- **历史线上探针定性核对**：历史方向「{rl.get('alignment_grade', '-')}」，{wf_str}（{'✅ 重点参考折未掉分' if rl.get('passed') else '❌ 重点参考折掉分'}）"
+                    f"- **历史线上探针定性核对**：历史方向「{rl.get('alignment_grade', '-')}」，{wf_str}{ws_str}（{'✅ 重点参考区未掉分' if rl.get('passed') else '❌ 重点参考区掉分'}）"
                 )
                 for adv in rl.get("advisories") or []:
                     lines.append(f"  - *提醒*：{adv}")
@@ -279,6 +309,51 @@ def main() -> int:
             lines.append(
                 f"- **外挂模型权重防旧版本核对**：✅ 已锁定 `{mf.get('dataset_ref')}@{mf.get('dataset_version')}`（共 `{mf.get('n_files')}` 个文件，启动时自动核对文件指纹）"
             )
+        lines.append("")
+
+    # Optional Arena section (3x -> x Tournament Selection)
+    arena_p = comp_dir / "state" / "arena_report.json"
+    arena_data = cio.load_json(arena_p) if arena_p.exists() else None
+    if arena_data:
+        ar_st = str(arena_data.get("status") or "")
+        ar_st_cn = {
+            "ARENA_PASS": "✅ 擂台赛达标完成",
+            "POOL_INSUFFICIENT": "⏳ 参赛候选数量不足（尚未满足至少 3x 门槛）",
+            "INSUFFICIENT_QUALIFIED": "⚠️ 达标入围人数不足目标名额（宁缺毋滥，未用次品凑数）",
+        }.get(ar_st, ar_st)
+        lines.extend([
+            "## 擂台赛淘汰与择优结果（至少 3x 选 x）",
+            "",
+            f"- **赛制状态**：{ar_st_cn}｜目标挑出 **`{arena_data.get('target_x')}`** 个候选（最低参赛门槛 **`{arena_data.get('min_pool_required')}`** 个，实际有效参赛 **`{arena_data.get('n_valid_challengers')}`** 个，通过硬核验入围 **`{arena_data.get('n_qualified')}`** 个）",
+            f"- **参赛路线分布**：`{arena_data.get('action_tag_distribution')}`",
+            "",
+        ])
+        sels = arena_data.get("selected_finalists") or []
+        if sels:
+            lines.extend([
+                "| 名次 | 出线候选 | 策略路线 | 本地验证分 | 相比基线提升 | 循环赛积分 / 平均对决胜率 | 与前序入选最大相关度 | 入选理由 |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            ])
+            for s in sels:
+                avg_wp = f"{float(s.get('avg_pairwise_win_prob', 0.0)) * 100:.1f}%"
+                mcorr = fmt(s.get("max_corr_with_prior_selected"), 4)
+                lines.append(
+                    f"| #{s.get('finalist_slot')} | `{s.get('exp_id')}` | {s.get('action_tag')} | `{fmt(s.get('overall_cv'))}` | "
+                    f"`{fmt_signed(s.get('delta_vs_anchor'))}` | `{s.get('arena_points')} / {avg_wp}` | `{mcorr}` | {s.get('selection_reason')} |"
+                )
+            lines.append("")
+        elims = arena_data.get("eliminated_contenders") or []
+        clones = arena_data.get("invalid_or_clone_contenders") or []
+        if elims or clones:
+            lines.append("- **被淘汰 / 无效参赛候选**：")
+            for e in elims:
+                r_cn = "；".join(translate_reason(x) for x in (e.get("elimination_reasons") or []))
+                lines.append(f"  - `{e.get('exp_id')}`（{e.get('action_tag')}，本地分 `{fmt(e.get('overall_cv'))}`）：{r_cn}")
+            for cl in clones:
+                lines.append(f"  - `{cl.get('exp_id')}`：{translate_reason(str(cl.get('reason') or ''))}")
+            lines.append("")
+        for adv in arena_data.get("advisories") or []:
+            lines.append(f"- *擂台提示*：{adv}")
         lines.append("")
 
     # Section 3: Complete unedited ledger in plain Chinese
@@ -333,6 +408,9 @@ def main() -> int:
                 )
                 if wf:
                     lines.append(f"- **重点参考折**：第 `{', '.join(wf)}` 折与历史线上最同频（优化时重点确保不掉分）")
+                ws_list = rs.get("watch_slices") or []
+                if ws_list:
+                    lines.append(f"- **重点业务切片**：`{', '.join(ws_list)}` 与历史线上高度同频（优化时重点守住不掉分）")
                 if pats.get("effective_patterns"):
                     lines.append(f"- **历史线上有效方向**：{'；'.join(pats['effective_patterns'])}")
                 if pats.get("risky_patterns"):
@@ -358,15 +436,33 @@ def main() -> int:
 
     # Section 5: Clear human approval prompt
     if grad_status == "GRADUATION_PASS" and best_id:
-        lines.extend([
-            "## 五、等你拍板即可提交",
-            "",
-            "以上全部核验已通过，当前**尚未提交**。如果你认可这份报告，只需直接回复 **“可以，提交吧”**，我将立刻执行下面这条提交指令（执行时还会弹出一次确认框，点同意即可丝滑提交）：",
-            "```bash",
-            f"bash scripts/submit_kaggle.sh --comp-dir \"{comp_dir}\" --exp-id \"{best_id}\" --message \"{best_id} CV={fmt(state.get('best_cv'))}\"",
-            "```",
-            "",
-        ])
+        ar_sel = (arena_data or {}).get("selected_finalists") or []
+        if arena_data and arena_data.get("passed") and len(ar_sel) > 1:
+            lines.extend([
+                "## 五、等你拍板即可提交（擂台优胜多候选）",
+                "",
+                f"以上全部核验已通过，擂台赛挑出的 **`{len(ar_sel)}`** 个优胜候选当前均**尚未提交**。你可以直接回复 **“提交 #1”** 或 **“全部提交”**，我将立刻执行对应的提交指令（每次提交仍会弹出一次确认框，点同意即可丝滑提交）：",
+                "```bash",
+            ])
+            for fin in ar_sel:
+                fid = fin.get("exp_id")
+                fcv = fmt(fin.get("overall_cv"))
+                slot = fin.get("finalist_slot")
+                lines.append(f"# 擂台 #{slot}（{fin.get('action_tag')}）")
+                lines.append(
+                    f"bash scripts/submit_kaggle.sh --comp-dir \"{comp_dir}\" --exp-id \"{fid}\" --message \"arena#{slot} {fid} CV={fcv}\""
+                )
+            lines.extend(["```", ""])
+        else:
+            lines.extend([
+                "## 五、等你拍板即可提交",
+                "",
+                "以上全部核验已通过，当前**尚未提交**。如果你认可这份报告，只需直接回复 **“可以，提交吧”**，我将立刻执行下面这条提交指令（执行时还会弹出一次确认框，点同意即可丝滑提交）：",
+                "```bash",
+                f"bash scripts/submit_kaggle.sh --comp-dir \"{comp_dir}\" --exp-id \"{best_id}\" --message \"{best_id} CV={fmt(state.get('best_cv'))}\"",
+                "```",
+                "",
+            ])
 
     report_md = "\n".join(lines)
     out_path = comp_dir / "state" / "truth_report_latest.md"

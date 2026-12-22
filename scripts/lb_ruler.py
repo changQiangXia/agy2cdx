@@ -116,6 +116,7 @@ def summarize_change_patterns(probes: List[Dict[str, Any]], higher_is_better: bo
 def evaluate_against_qualitative_ruler(
     ruler_state: Dict[str, Any],
     fold_deltas_vs_best: Dict[str, float],
+    domain_slice_deltas: Dict[str, float] | None = None,
     change_type: str = "",
     enforce_watch_fold: bool = True,
 ) -> Dict[str, Any]:
@@ -129,12 +130,23 @@ def evaluate_against_qualitative_ruler(
         if wf in fold_deltas_vs_best and float(fold_deltas_vs_best[wf]) < -1e-6:
             degraded_watch[wf] = round(float(fold_deltas_vs_best[wf]), 6)
 
+    watch_slices = [str(s) for s in (ruler_state.get("watch_slices") or [])]
+    ds_deltas = domain_slice_deltas or {}
+    degraded_slices: Dict[str, float] = {}
+    for ws in watch_slices:
+        if ws in ds_deltas and float(ds_deltas[ws]) < -1e-6:
+            degraded_slices[ws] = round(float(ds_deltas[ws]), 6)
+
     failures: List[str] = []
     advisories: List[str] = []
 
     if enforce_watch_fold and degraded_watch:
         failures.append(
             f"WATCH_FOLD_DEGRADATION: 与历史线上最同频的参考折 {list(degraded_watch.keys())} 出现掉分 ({degraded_watch})"
+        )
+    if enforce_watch_fold and degraded_slices:
+        failures.append(
+            f"WATCH_SLICE_DEGRADATION: 与历史线上最同频的业务切片 {list(degraded_slices.keys())} 出现掉分 ({degraded_slices})"
         )
 
     risky_by_type = (ruler_state.get("change_patterns") or {}).get("by_type") or {}
@@ -152,6 +164,9 @@ def evaluate_against_qualitative_ruler(
         "watch_folds": watch_folds,
         "watch_fold_deltas": {wf: round(float(fold_deltas_vs_best[wf]), 6) for wf in watch_folds if wf in fold_deltas_vs_best},
         "degraded_watch_folds": degraded_watch,
+        "watch_slices": watch_slices,
+        "watch_slice_deltas": {ws: round(float(ds_deltas[ws]), 6) for ws in watch_slices if ws in ds_deltas},
+        "degraded_watch_slices": degraded_slices,
         "passed": len(failures) == 0,
         "failures": failures,
         "advisories": advisories,
@@ -192,6 +207,7 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
             "public_lb": float(anchor["public_lb"]),
             "local_cv": float(ev["overall_cv"]),
             "fold_scores": ev["fold_scores"],
+            "domain_slice_scores": (ev.get("domain_slices") or {}).get("scores") or {},
             "change_type": anchor.get("change_type") or ev.get("change_type") or "未分类",
             "note": anchor.get("note") or ev.get("hypothesis") or "",
         })
@@ -260,6 +276,27 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
             # All folds are uniformly aligned with LB
             watch_folds = list(fold_keys)
 
+    # Optional per-domain-slice qualitative alignment (CSIRO pattern — skipped if no slice_cols configured)
+    common_slice_keys = sorted(
+        set.intersection(*(set(p["domain_slice_scores"].keys()) for p in probes))
+    ) if all(p.get("domain_slice_scores") for p in probes) else []
+    slice_alignment: Dict[str, Dict[str, Any]] = {}
+    watch_slices: List[str] = []
+    if common_slice_keys:
+        for sk in common_slice_keys:
+            s_vals = [float(p["domain_slice_scores"][sk]) for p in probes]
+            kt = cio.kendall_tau_concordance(s_vals, lbs)
+            c_rate = float(kt["concordance_rate"])
+            slice_alignment[sk] = {
+                "concordance_rate": c_rate,
+                "concordant_pairs": kt["concordant_pairs"],
+                "n_pairs": kt["n_pairs"],
+                "qualitative_tag": "高度同频（重点业务切片）" if c_rate >= 0.85 else ("基本同向" if c_rate >= 0.65 else "弱参考"),
+            }
+        s_concs = [slice_alignment[sk]["concordance_rate"] for sk in common_slice_keys]
+        if max(s_concs) >= wf_min_conc and (max(s_concs) - min(s_concs) >= 0.15 or len(common_slice_keys) <= 3):
+            watch_slices = [sk for sk in common_slice_keys if slice_alignment[sk]["concordance_rate"] >= max(wf_min_conc, max(s_concs) - 0.05)]
+
     gap_info = assess_gap_stability(probes, higher_is_better)
     patterns = summarize_change_patterns(probes, higher_is_better)
 
@@ -268,6 +305,8 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
         guidance_parts.append(f"重点盯紧第 {', '.join(watch_folds)} 折（与历史线上最同频），后续优化绝不能让这几折掉分。")
     elif watch_folds:
         guidance_parts.append("各折与线上都保持高度同向，继续坚持全折稳步不劣化即可。")
+    if watch_slices:
+        guidance_parts.append(f"重点业务切片：{', '.join(watch_slices)} 与线上高度同频，务必盯紧别掉分。")
     if patterns["risky_patterns"]:
         guidance_parts.append(f"历史高危雷区：{'；'.join(patterns['risky_patterns'])}。")
 
@@ -283,6 +322,8 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
         "overall_n_pairs": overall_kt["n_pairs"],
         "watch_folds": watch_folds,
         "fold_alignment": fold_alignment,
+        "watch_slices": watch_slices,
+        "slice_alignment": slice_alignment,
         "gap_stability": gap_info,
         "change_patterns": patterns,
         "qualitative_guidance": " ".join(guidance_parts),

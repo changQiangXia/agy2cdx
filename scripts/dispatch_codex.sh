@@ -4,7 +4,7 @@
 # Physically strips ALL Kaggle submission credentials and shadows `kaggle submit/push/create`.
 #
 # Usage:
-#   bash scripts/dispatch_codex.sh --comp-dir DIR --exp-id ID --task-spec PATH [--timeout SEC] [--dry-run]
+#   bash scripts/dispatch_codex.sh --comp-dir DIR --exp-id ID --task-spec PATH [--parent-exp ID] [--timeout SEC] [--dry-run]
 
 set -euo pipefail
 
@@ -12,6 +12,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMP_DIR=""
 EXP_ID=""
 TASK_SPEC=""
+PARENT_EXP=""
 DRY_RUN=0
 
 # Optional user overrides (zero hardcoding by default)
@@ -31,10 +32,11 @@ while [[ $# -gt 0 ]]; do
     --comp-dir) COMP_DIR="$2"; shift 2 ;;
     --exp-id) EXP_ID="$2"; shift 2 ;;
     --task-spec) TASK_SPEC="$2"; shift 2 ;;
+    --parent-exp) PARENT_EXP="$2"; shift 2 ;;
     --timeout) CODEX_EXEC_TIMEOUT="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/dispatch_codex.sh --comp-dir DIR --exp-id ID --task-spec PATH [--timeout SEC] [--dry-run]"
+      echo "Usage: bash scripts/dispatch_codex.sh --comp-dir DIR --exp-id ID --task-spec PATH [--parent-exp ID] [--timeout SEC] [--dry-run]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -88,6 +90,11 @@ fi
 SHIM
 chmod +x "${SHIM_DIR}/kaggle"
 
+SCOPED_CTX=""
+if [[ -f "${COMP_DIR}/state/loop_state.json" && -f "${REPO_ROOT}/scripts/handoff_snapshot.py" ]]; then
+  SCOPED_CTX="$(python3 "${REPO_ROOT}/scripts/handoff_snapshot.py" --comp-dir "${COMP_DIR}" --build-codex-context --parent-exp "${PARENT_EXP}" 2>/dev/null || true)"
+fi
+
 {
   printf "You are the disciplined ML Execution Engineer (Codex) operating under the agy2cdx contract.\n"
   printf "Target experiment id: \`%s\` (working directory: \`experiments/%s/\`).\n\n" "${EXP_ID}" "${EXP_ID}"
@@ -104,21 +111,25 @@ HARD RULES (VIOLATION = AUTOMATIC REJECTION):
 9. Run the smoke test first, then the full Nested CV run, and write `run_summary.json` inside the experiment directory.
 10. Report ONLY raw facts and file paths — no optimistic spin.
 
----
-TASK SPEC:
 PROMPT
+  if [[ -n "${SCOPED_CTX}" ]]; then
+    printf "%s\n" "${SCOPED_CTX}"
+  fi
+  printf -- "---\nTASK SPEC:\n"
   cat "${TASK_SPEC}"
 } > "${PROMPT_FILE}"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
-  # Verify credential stripping works in dry-run mode
+  # Verify credential stripping & scoped memory injection in dry-run mode
   ENV_CHECK="$(
     env -u KAGGLE_API_TOKEN -u KAGGLE_KEY -u KAGGLE_USERNAME \
       KAGGLE_CONFIG_DIR="${EMPTY_KAGGLE_DIR}" \
       PATH="${SHIM_DIR}:${PATH}" \
+      PROMPT_PATH="${PROMPT_FILE}" \
       python3 -c '
-import json, os, subprocess
+import json, os, pathlib, subprocess
 r = subprocess.run(["kaggle", "competitions", "submit", "-c", "x", "-f", "y", "-m", "z"], capture_output=True, text=True)
+ptxt = pathlib.Path(os.environ["PROMPT_PATH"]).read_text(encoding="utf-8")
 print(json.dumps({
     "dry_run": True,
     "kaggle_api_token_scrubbed": "KAGGLE_API_TOKEN" not in os.environ,
@@ -127,6 +138,8 @@ print(json.dumps({
     "kaggle_config_dir_isolated": os.environ.get("KAGGLE_CONFIG_DIR") != os.path.expanduser("~/.kaggle"),
     "kaggle_submit_blocked_rc": r.returncode,
     "kaggle_submit_blocked_msg": r.stderr.strip(),
+    "scoped_memory_injected": "SCOPED MEMORY PACK" in ptxt,
+    "prompt_file": os.environ["PROMPT_PATH"],
 }))
 '
   )"
