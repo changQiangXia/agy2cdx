@@ -74,14 +74,11 @@
   },
   "delicate_regime": {
     "enabled": false,
-    "max_changed_lines_per_step": 80,
-    "warn_changed_lines_per_step": 40,
-    "max_changed_hunks_per_step": 3,
-    "min_corr_with_base": 0.995,
     "min_fold_improve_ratio": 0.80,
     "max_worst_fold_rel_drop": 0.0005,
     "suspicious_jump_rel_threshold": 0.005,
     "min_abs_gain": 1e-7,
+    "advisory_corr_with_base": 0.990,
     "forbid_silent_seed_or_hparam_edits_in_postprocess": true
   },
   "lb_ruler": {

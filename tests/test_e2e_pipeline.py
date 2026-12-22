@@ -482,10 +482,10 @@ def test_full_pipeline_and_gates(comp_dir: pathlib.Path, tmp_root: pathlib.Path)
     }))
     assert json.loads(r.stdout).get("decision") == "continue", "Stop hook should require render_report.py first!"
 
-    # Render machine truth report -> unlocks Stop Hook!
+    # Render plain-Chinese machine truth report -> unlocks Stop Hook!
     r = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
     assert r.returncode == 0, r.stderr
-    assert "GRADUATION_PASS" in r.stdout
+    assert "终审提交审批单" in r.stdout and "已通过全部核验，可以提交" in r.stdout
     assert "exp_003_spike_overfit" in r.stdout  # Rejected runs CANNOT be hidden!
     assert "submit_kaggle.sh" in r.stdout
 
@@ -709,10 +709,10 @@ def test_lockbox_overfit_and_honest_stop(tmp_root: pathlib.Path) -> None:
     ])
     assert r_sub.returncode != 0, "submit_kaggle.sh must reject ungraduated candidate!"
 
-    # Render honest stop report -> unlocks Stop Hook cleanly
+    # Render honest stop report in plain Chinese -> unlocks Stop Hook cleanly
     r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
     assert r_rep.returncode == 0
-    assert "HONEST STOP" in r_rep.stdout and "NO_VERIFIED_IMPROVEMENT_LOCKBOX_REJECTED" in r_rep.stdout
+    assert "诚实停机" in r_rep.stdout and "10% 留存样本" in r_rep.stdout
 
     stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
     r_st = run(stop, stdin_text=json.dumps({
@@ -1175,9 +1175,9 @@ def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
     assert ev_dis["verdict"] == "REJECT"
     assert any("RULER_DISAGREEMENT" in m for m in ev_dis["reject_reasons"]), f"Expected RULER_DISAGREEMENT: {ev_dis}"
 
-    # Verify render_report includes Tight Local Ruler section cleanly
+    # Verify render_report includes Chinese Tight Local Ruler section cleanly
     r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
-    assert r_rep.returncode == 0 and "Tight Local Ruler" in r_rep.stdout
+    assert r_rep.returncode == 0 and "历史线上提交与本地标尺校准" in r_rep.stdout
     print("  -> PASS")
 
 
@@ -1436,15 +1436,15 @@ def test_high_anchor_delicate_regime(tmp_root: pathlib.Path) -> None:
         "--oof", str(e0 / "oof_pred.npy"), "--is-anchor",
     ]).returncode == 0
 
-    # Case A: Silent scope creep (editing learning_rate & adding 100 lines during postprocess) -> MUST FAIL diff_budget_guard AND evaluate!
+    # Case A: Silent scope creep (editing learning_rate & SEED during postprocess) -> MUST FAIL diff_budget_guard AND evaluate!
     e1 = comp_dir / "experiments" / "exp_001_scope_creep"
     e1.mkdir(parents=True, exist_ok=True)
     bad_cand = e1 / "run.py"
     bad_cand.write_text(
         "SEED = 999\n"
         "learning_rate = 0.05\n"
-        + "\n".join(f"x_{i} = {i}" for i in range(95))
-        + "\ndef postprocess(p):\n    return p * 0.999\n",
+        "def postprocess(p):\n"
+        "    return p * 0.999\n",
         encoding="utf-8",
     )
     r_db_bad = run([
@@ -1452,12 +1452,11 @@ def test_high_anchor_delicate_regime(tmp_root: pathlib.Path) -> None:
         "--comp-dir", str(comp_dir), "--exp-id", "exp_001_scope_creep",
         "--base-file", str(base_script), "--cand-file", str(bad_cand), "--mode", "postprocess",
     ])
-    assert r_db_bad.returncode != 0, "Scope-creep + >80 line rewrite must fail diff_budget_guard!"
+    assert r_db_bad.returncode != 0, "Silent seed/hparam edit during postprocess must fail scope guard!"
     db_bad_out = json.loads(r_db_bad.stdout)
-    assert any("DIFF_TOO_LARGE" in e for e in db_bad_out["errors"])
     assert any("SILENT_SCOPE_CREEP" in e for e in db_bad_out["errors"])
 
-    # Even if OOF improves cleanly, evaluate.py MUST reject because diff_budget_report.json FAILED!
+    # Even if OOF improves cleanly, evaluate.py MUST reject because scope guard FAILED!
     tiny_good_oof = y_true + 0.9985 * noise  # ~0.15% genuine tiny gain across all 5 folds
     np.save(e1 / "oof_pred.npy", tiny_good_oof)
     np.save(e1 / "test_pred.npy", anchor_test)
@@ -1472,21 +1471,21 @@ def test_high_anchor_delicate_regime(tmp_root: pathlib.Path) -> None:
     r_ev1 = run([
         sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
         "--comp-dir", str(comp_dir), "--exp-id", "exp_001_scope_creep",
-        "--oof", str(e1 / "oof_pred.npy"), "--hypothesis", "Bloated scope-creep edit",
+        "--oof", str(e1 / "oof_pred.npy"), "--hypothesis", "Silent seed/hparam scope-creep edit",
     ])
     assert r_ev1.returncode == 0
     ev1 = json.loads(r_ev1.stdout)
-    assert ev1["verdict"] == "REJECT" and any("DIFF_BUDGET_FAIL" in m for m in ev1["reject_reasons"])
+    assert ev1["verdict"] == "REJECT" and any("SCOPE_CREEP_FAIL" in m for m in ev1["reject_reasons"])
 
-    # Case B: Tiny, ultra-delicate 2-line postprocess edit giving a rock-solid +0.0015 micro-gain across 5/5 folds -> ACCEPTED as VERIFIED_BEST!
+    # Case B: Clean 110-line single-variable postprocess helper (NO silent seed/hparam edits!) -> MUST NOT be rejected by rigid line count, and tiny +0.0015 micro-gain across 5/5 folds is ACCEPTED as VERIFIED_BEST!
     e2 = comp_dir / "experiments" / "exp_002_micro_gain"
     e2.mkdir(parents=True, exist_ok=True)
     good_cand = e2 / "run.py"
     good_cand.write_text(
         "SEED = 42\n"
         "learning_rate = 0.03\n"
-        "def postprocess(p):\n"
-        "    return 0.9985 * p + 0.0015 * 10.0\n",
+        + "\n".join(f"_helper_const_{i} = {i}" for i in range(105))
+        + "\ndef postprocess(p):\n    return 0.9985 * p + 0.0015 * 10.0\n",
         encoding="utf-8",
     )
     r_db_ok = run([
@@ -1494,7 +1493,7 @@ def test_high_anchor_delicate_regime(tmp_root: pathlib.Path) -> None:
         "--comp-dir", str(comp_dir), "--exp-id", "exp_002_micro_gain",
         "--base-file", str(base_script), "--cand-file", str(good_cand), "--mode", "postprocess",
     ])
-    assert r_db_ok.returncode == 0, r_db_ok.stdout
+    assert r_db_ok.returncode == 0, f"Clean 105-line single-variable helper must NOT be rigidly blocked: {r_db_ok.stdout}"
     np.save(e2 / "oof_pred.npy", tiny_good_oof)
     np.save(e2 / "test_pred.npy", anchor_test)
     np.save(e2 / "parity_val_indices.npy", p_idx)

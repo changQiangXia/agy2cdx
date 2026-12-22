@@ -39,11 +39,11 @@ When combining multiple `TIER_A` backbones cached in `backbones/`:
 Near the leaderboard frontier, **diminishing marginal returns (边缘效应)** dominate: modifying too many pieces of an already-strong notebook destroys its delicate error-cancellation equilibrium and causes painful LB drops, while tiny, ultra-certain, reproducible micro-gains (`+0.0001`–`+0.001`) compound safely into medals.
 
 1. **0-Edit Reproduction Lock**: Always reproduce the unmodified strong public notebook locally FIRST (`corr > 0.9999` / verified anchor CV) and lock it in `backbones/` before making a single line edit.
-2. **Code-Diff Budget & Anti-Scope-Creep Guard (`scripts/diff_budget_guard.py`)**:
-   - Hard single-step caps: `changed_logical_lines <= 80` (warn `> 40`) and `changed_hunks <= 3`.
-   - Zero silent refactoring: forbids touching seeds, fold splits, model hyperparameters, or `.fit()`/`.train()` calls inside a `postprocess` / `surgical_override` step (`SILENT_SCOPE_CREEP`).
-   - Enable `--delicate-regime` on strong backbones: tightens fold win bar to **`>= 80%`**, worst-fold drop cap to **`<= 0.05%`**, suspicious-jump red-team trigger to **`0.5%`** (instead of `2%`), anchor prediction fidelity to **`pearson_corr >= 0.995`**, AND accepts tiny verified micro-gains down to **`>= 1e-7`** once all certainty gates pass!
-   - Lock every single verified micro-gain cleanly (and prune via Stage 4 LOO ablation) before attempting the next — never bundle 4 changes hoping for a huge jump.
+2. **Qualitative Scope & Anti-Silent-Refactor Guard (`scripts/diff_budget_guard.py`)**:
+   - **Qualitative restraint, NEVER rigid line counting**: Clean, well-structured single-variable code is never rejected merely for having more lines or helper functions. Instead, keep every edit conceptually atomic, focused on ONE clear intent, and avoid "cleanup refactors" of unrelated code in a strong notebook.
+   - **Hard-block objective silent scope creep (`SILENT_SCOPE_CREEP`)**: Forbids secretly altering random seeds, fold splits, model hyperparameters, or `.fit()`/`.train()` calls inside a `postprocess` / `surgical_override` step; broad or scattered edits trigger a gentle qualitative advisory for Codex Red-Team Audit rather than a bureaucratic line-count block.
+   - Enable `--delicate-regime` on strong backbones: tightens fold win bar to **`>= 80%`**, worst-fold drop cap to **`<= 0.05%`**, suspicious-jump red-team trigger to **`0.5%`** (instead of `2%`), logs anchor prediction correlation as a soft advisory, AND welcomes tiny verified micro-gains down to **`>= 1e-7`** once all certainty gates pass!
+   - Lock every single verified micro-gain cleanly (and prune via Stage 4 LOO ablation) before attempting the next — never bundle 4 unrelated changes hoping for a huge jump.
 3. **Monotonic Non-Degradation Gate (Enforced on EVERY Experiment in `evaluate.py`)**:
    - **Zero Worst-Fold Regression**: Never sacrifice one fold to inflate mean CV ("拆东墙补西墙"). `worst_fold_delta` must stay above `-min(max_worst_fold_rel_drop * |best_cv|, 0.5 * delta_vs_best)`.
    - **Quantile-Slice Non-Degradation**: Across 5 prediction quantile slices (`Q1..Q5`), no slice may suffer a severe relative drop (`> 1.5%`) and at most `40%` of slices may regress slightly.

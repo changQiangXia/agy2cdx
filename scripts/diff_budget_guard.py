@@ -1,29 +1,22 @@
 #!/usr/bin/env python3
-"""High-Anchor Delicate Regime Code-Diff Budget & Scope-Creep Guard (diff_budget_guard.py).
+"""Qualitative Scope & Silent-Refactor Guard for High-Anchor Notebooks (diff_budget_guard.py).
 
-Why this exists (Diminishing Marginal Returns / High-Anchor Fragility):
-When iterating on top of an ALREADY strong Kaggle notebook, changing too many things
-at once (or silently refactoring unrelated blocks while tweaking one idea) frequently
-produces exciting local CV illusions followed by a painful Public/Private LB crash.
-
-This guard deterministically enforces delicate, single-variable code edits:
-  1. Counts logical changed lines (ignoring blank lines & comment-only edits) and
-     contiguous edit hunks between `--base-file` and `--cand-file` via `difflib`.
-  2. Hard caps:
-     - `changed_logical_lines <= max_changed_lines_per_step` (default 80; warns at 40)
-     - `changed_hunks <= max_changed_hunks_per_step` (default 3)
-  3. Scope-creep detector (when `--mode postprocess` or `surgical_override`):
-     - Flags silent edits to random seeds, fold splitting, model architecture, or
-       training hyperparameters (`SILENT_SCOPE_CREEP`) that should NEVER be touched
-       during a delicate post-processing step!
+Design Principle (Qualitative Restraint, NOT Rigid Line Counting):
+We do NOT hard-reject clean, well-structured single-variable code simply because it
+has more lines or helper functions. Instead, this script:
+  1. HARD-BLOCKS ONLY objective scope violations (`SILENT_SCOPE_CREEP`): silently
+     altering random seeds, fold splits, model hyperparameters, or `.fit()`/`.train()`
+     calls while claiming to run a `postprocess` or `surgical_override` step.
+  2. Summarizes diff touchpoints qualitatively (`focused` vs `broad_review_recommended`)
+     as a gentle advisory for AGY & Codex Red-Team Audit — never failing on an arbitrary
+     line or hunk count!
 
 Writes `experiments/<exp_id>/diff_budget_report.json`.
 
 Usage:
   python3 scripts/diff_budget_guard.py --comp-dir DIR --exp-id ID \
       --base-file PATH --cand-file PATH \
-      [--mode postprocess|surgical_override|feature|model] \
-      [--max-lines 80] [--max-hunks 3]
+      [--mode postprocess|surgical_override|feature|model|ensemble]
 """
 
 from __future__ import annotations
@@ -66,13 +59,10 @@ def is_logical_line(line: str) -> bool:
     return bool(s) and not s.startswith("#")
 
 
-def analyze_diff(
+def analyze_scope(
     base_lines: List[str],
     cand_lines: List[str],
     mode: str,
-    max_lines: int,
-    warn_lines: int,
-    max_hunks: int,
     forbid_silent_edits: bool,
 ) -> Dict[str, Any]:
     sm = difflib.SequenceMatcher(None, base_lines, cand_lines)
@@ -111,26 +101,21 @@ def analyze_diff(
 
     total_logical_changed = added_logical + removed_logical
     errors: List[str] = []
-    warnings: List[str] = []
+    advisories: List[str] = []
 
+    # Qualitative assessment only (NEVER hard-fails on line or hunk count!)
     if total_logical_changed == 0:
-        warnings.append("NO_LOGICAL_CODE_CHANGE: candidate file has 0 logical line differences from baseline.")
-    if total_logical_changed > max_lines:
-        errors.append(
-            f"DIFF_TOO_LARGE: changed_logical_lines={total_logical_changed} > max_changed_lines_per_step={max_lines} "
-            "(high-anchor delicate regime forbids big rewrites — split into smaller single-variable steps!)"
-        )
-    elif total_logical_changed > warn_lines:
-        warnings.append(
-            f"DIFF_SIZE_WARN: changed_logical_lines={total_logical_changed} > warn_threshold={warn_lines}; verify single-variable restraint."
-        )
-
-    if changed_hunks > max_hunks:
-        errors.append(
-            f"TOO_MANY_HUNKS: changed_hunks={changed_hunks} > max_changed_hunks_per_step={max_hunks} "
-            "(do not bundle multiple unrelated edits into one experiment!)"
+        scope_assessment = "unchanged"
+        advisories.append("候选代码与基线无实质逻辑差异，请确认修改是否生效。")
+    elif changed_hunks <= 3 and removed_logical <= 25:
+        scope_assessment = "focused"
+    else:
+        scope_assessment = "broad_review_recommended"
+        advisories.append(
+            "改动分散在多处或删改了较多原有代码：不按行数一刀切拦截，但请红队复审定性确认是否为单一清晰意图、未顺手重构无关逻辑。"
         )
 
+    # ONLY objective silent scope creep is a hard error
     if scope_creep_hits:
         errors.append(
             f"SILENT_SCOPE_CREEP: postprocess/surgical step modified forbidden seed/split/hparam/fit lines ({len(scope_creep_hits)} hits)"
@@ -141,37 +126,30 @@ def analyze_diff(
         "passed": passed,
         "status": "PASS" if passed else "FAIL",
         "mode": mode,
+        "scope_assessment": scope_assessment,
         "added_logical_lines": added_logical,
         "removed_logical_lines": removed_logical,
         "changed_logical_lines": total_logical_changed,
-        "max_changed_lines_per_step": max_lines,
         "changed_hunks": changed_hunks,
-        "max_changed_hunks_per_step": max_hunks,
         "scope_creep_hits": scope_creep_hits[:20],
         "hunks": hunk_summaries[:20],
         "errors": errors,
-        "warnings": warnings,
+        "advisories": advisories,
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Enforce High-Anchor Delicate Regime code-diff budget & anti-scope-creep guard")
+    parser = argparse.ArgumentParser(description="Qualitative scope & anti-silent-refactor guard for strong notebooks")
     parser.add_argument("--comp-dir", required=True)
     parser.add_argument("--exp-id", required=True)
     parser.add_argument("--base-file", required=True, help="Baseline .py or .ipynb file")
     parser.add_argument("--cand-file", required=True, help="Candidate modified .py or .ipynb file")
     parser.add_argument("--mode", default="postprocess", choices=["postprocess", "surgical_override", "feature", "model", "ensemble"])
-    parser.add_argument("--max-lines", type=int, default=None)
-    parser.add_argument("--max-hunks", type=int, default=None)
     args = parser.parse_args()
 
     comp_dir = pathlib.Path(args.comp_dir).resolve()
     cfg = cio.load_json(comp_dir / "competition_config.json")
     dr_cfg = cfg.get("delicate_regime", {})
-
-    max_lines = int(args.max_lines if args.max_lines is not None else dr_cfg.get("max_changed_lines_per_step", 80))
-    warn_lines = int(dr_cfg.get("warn_changed_lines_per_step", 40))
-    max_hunks = int(args.max_hunks if args.max_hunks is not None else dr_cfg.get("max_changed_hunks_per_step", 3))
     forbid_silent = bool(dr_cfg.get("forbid_silent_seed_or_hparam_edits_in_postprocess", True))
 
     base_p = pathlib.Path(args.base_file).resolve()
@@ -180,13 +158,10 @@ def main() -> int:
         print(f"ERROR: base_file or cand_file missing ({base_p}, {cand_p})", file=sys.stderr)
         return 1
 
-    res = analyze_diff(
+    res = analyze_scope(
         load_code_lines(base_p),
         load_code_lines(cand_p),
         mode=args.mode,
-        max_lines=max_lines,
-        warn_lines=warn_lines,
-        max_hunks=max_hunks,
         forbid_silent_edits=forbid_silent,
     )
     report = {

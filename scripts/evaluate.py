@@ -115,7 +115,7 @@ def main() -> int:
     parser.add_argument("--has-tunable-params", action="store_true")
     parser.add_argument("--touched-pipeline", action="store_true")
     parser.add_argument("--surgical-mode", action="store_true", help="Enforce Minimally Invasive Surgery gates (mod_rate <= 5%%, precision >= 70%%, test/oof mod ratio consistent)")
-    parser.add_argument("--delicate-regime", action="store_true", help="Enable High-Anchor Delicate Regime: accept verified micro-gains (>=1e-7) with strict 80%% fold agreement, 0.5%% suspicious-jump audit trigger, corr>=0.995 anchor fidelity, and diff-budget check")
+    parser.add_argument("--delicate-regime", action="store_true", help="Enable High-Anchor Delicate Regime: accept verified micro-gains (>=1e-7) with strict 80%% fold agreement, 0.5%% suspicious-jump audit trigger, and qualitative scope guard")
     parser.add_argument("--promote-audited", action="store_true")
     parser.add_argument("--audit-json", default="")
     args = parser.parse_args()
@@ -400,33 +400,35 @@ def main() -> int:
                 "failures": ruler_failures,
             }
 
-    # High-Anchor Delicate Regime checks (diff_budget_report.json + prediction-space anchor fidelity)
+    # High-Anchor Delicate Regime checks (qualitative scope guard; no rigid line-count or corr cutoffs)
     diff_rep_path = exp_dir / "diff_budget_report.json"
     delicate_failures: List[str] = []
+    delicate_advisories: List[str] = []
     diff_summary: Dict[str, Any] = {"present": diff_rep_path.exists()}
     if diff_rep_path.exists():
         dr_rep = cio.load_json(diff_rep_path)
         diff_summary.update({
             "passed": bool(dr_rep.get("passed", False)),
-            "changed_logical_lines": dr_rep.get("changed_logical_lines"),
-            "changed_hunks": dr_rep.get("changed_hunks"),
+            "scope_assessment": dr_rep.get("scope_assessment"),
             "errors": dr_rep.get("errors", []),
+            "advisories": dr_rep.get("advisories", []),
         })
+        delicate_advisories.extend(dr_rep.get("advisories", []))
         if not dr_rep.get("passed", False):
-            delicate_failures.append(f"DIFF_BUDGET_FAIL: {dr_rep.get('errors', [])}")
+            delicate_failures.append(f"SCOPE_CREEP_FAIL: {dr_rep.get('errors', [])}")
 
-    min_corr_base = float(dr_cfg.get("min_corr_with_base", 0.995))
+    adv_corr = float(dr_cfg.get("advisory_corr_with_base", 0.990))
     obs_corr = float(surgical_info.get("pearson_corr_with_base", 1.0))
-    if delicate_active and obs_corr < min_corr_base:
-        delicate_failures.append(
-            f"ANCHOR_EQUILIBRIUM_DRIFT: pearson_corr_with_base={obs_corr:.6f} < {min_corr_base} (too aggressive on strong backbone)"
+    if delicate_active and obs_corr < adv_corr:
+        delicate_advisories.append(
+            f"预测结果与原底座相关性降至 {obs_corr:.4f}（偏离较大，请确认是刻意的多模型互补融合而非过度改造）"
         )
 
     delicate_info = {
         "active": delicate_active,
-        "min_corr_with_base": min_corr_base,
         "observed_corr_with_base": obs_corr,
-        "diff_budget": diff_summary,
+        "diff_scope": diff_summary,
+        "advisories": delicate_advisories,
         "passed": len(delicate_failures) == 0,
         "failures": delicate_failures,
     }

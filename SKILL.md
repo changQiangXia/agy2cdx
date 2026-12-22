@@ -22,7 +22,7 @@ description: >-
 5. **Strict Lockbox Quarantine**: When `n_samples >= 5000`, `locked/lockbox_idx.json` reserves 10% of OOF rows. Neither AGY nor Codex may read or fit on Lockbox indices during search. Open it AT MOST ONCE at Graduation Gate via `check_graduation.py --open-lockbox`.
 6. **High-Anchor Delicate Regime, Minimally Invasive Surgery & Non-Degradation (边缘效应精细微调 + 微创 + 不劣化铁律)**:
    - **0-Edit Reproduction First**: Before touching a single line of a strong public notebook, first verify faithful local reproduction and lock it as `ANCHOR_BASELINE`.
-   - **Diminishing Marginal Returns (`--delicate-regime`)**: The stronger the base notebook, the smaller and more surgical each edit MUST be! Enforce [diff_budget_guard.py](./scripts/diff_budget_guard.py) (`<= 80` logical changed lines, `<= 3` hunks, ZERO silent seed/split/hparam edits during post-processing), anchor fidelity (`corr_with_base >= 0.995`), stricter `>= 80%` fold wins, and a tightened `0.5%` `SUSPICIOUS_JUMP` red-team audit trigger. **Welcome tiny verified micro-gains (`>= 1e-7`, e.g. `+0.0001`)** as long as they are certain, non-overfit, non-degrading, and aligned with online transfer — NEVER modify 5 things at once chasing a dramatic jump!
+   - **Diminishing Marginal Returns (`--delicate-regime`)**: The stronger the base notebook, the more restrained and deliberate each edit MUST be — judged **qualitatively by single-variable intent, NOT rigid line counts**! Use [diff_budget_guard.py](./scripts/diff_budget_guard.py) to block objective silent scope creep (secretly altering seeds, fold splits, or model hyperparameters during post-processing) while letting Codex Red-Team Audit assess conceptual restraint qualitatively. Enable stricter `>= 80%` fold wins, a tightened `0.5%` `SUSPICIOUS_JUMP` red-team audit trigger, and **welcome tiny verified micro-gains (`>= 1e-7`, e.g. `+0.0001`)** as long as they are certain, non-overfit, non-degrading, and reproducible online — NEVER bundle multiple unrelated changes chasing a dramatic jump!
    - **Non-Degradation**: Guard worst-fold regression, 5 quantile prediction slices (`Q1..Q5`), and Bootstrap downside risk (`p_degrade <= 2.5%`). If an idea hurts a fold/slice, apply convex damping (`λ ∈ (0, 1]`) or roll back!
    - **Minimally Invasive Surgery (`--surgical-mode`)**: For conflict-row overrides / custom modules, enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]` — better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
 7. **Probe-Calibrated Tight Local Ruler (线上探针紧致本地标尺)**: Once `>= 3` user-approved online submissions are logged in `registry/lb_anchors.jsonl`, treat them as probes via [lb_ruler.py](./scripts/lb_ruler.py) (strict Leave-One-Probe-Out CV + L2-regularized simplex shrinkage, zero LB overfit) to calibrate a tight local ruler (`state/lb_ruler.json`). Once calibrated, `evaluate.py` enforces **Dual-Ruler Agreement** — candidates MUST improve BOTH locked CV AND the Tight Local Ruler so local improvements transfer online!
@@ -109,7 +109,7 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
    python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> \
      --oof <oof> --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--delicate-regime] [--touched-pipeline]
    ```
-   *(On an already strong public backbone, ALWAYS enable `--delicate-regime` — or init with `--delicate-regime` — and run `diff_budget_guard.py` before scoring so big multi-hunk rewrites and silent refactors are physically blocked!)*
+   *(On an already strong public backbone, enable `--delicate-regime` — or init with `--delicate-regime` — and run `diff_budget_guard.py` before scoring so silent edits to seeds/splits/hparams are blocked and broad edits are flagged qualitatively for review without rigid line-count bureaucracy!)*
 5. **Tiered Red-Team Audit (Hostile Falsification)**:
    - If `evaluate.py` outputs `SUSPICIOUS_AUDIT_REQUIRED` or `AUDIT_REQUIRED`, IMMEDIATELY run Codex skeptical audit (AGY narrative excluded!):
      ```bash
@@ -143,9 +143,9 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
    ```
    - If Lockbox fails (`LOCKBOX_OVERFIT_REJECTED`) → candidate was overfit! Reject honestly; do NOT submit.
 5. If `GRADUATION_PASS`, promote any genuinely new, generalizable trick into `tricks_vault/` via [promote_trick.py](./scripts/promote_trick.py).
-6. **Render Unmodified Machine Truth Report & STOP for User Approval**:
+6. **Render Plain-Chinese Machine Approval Report (终审提交审批单) & STOP for User Approval**:
    ```bash
    python3 scripts/render_report.py --comp-dir <comp_dir>
    ```
-   Paste the machine truth report verbatim. **Wait for the user's explicit submission instruction.**
+   Paste the unmodified plain-Chinese report verbatim (zero jargon spin). **Wait for the user's explicit submission instruction.**
 7. **On User Command ("提交")**: Execute [submit_kaggle.sh](./scripts/submit_kaggle.sh) (user clicks Approve on `force_ask`), then once Kaggle scores it, log the real LB via `python3 scripts/cv_lb_check.py --comp-dir <comp_dir> --record-lb --exp-id <id> --lb <score>` — this automatically checks CV-LB direction (`CV_BROKEN` breaker) AND recalibrates `state/lb_ruler.json` via [lb_ruler.py](./scripts/lb_ruler.py) once `>= 3` probes accumulate!
