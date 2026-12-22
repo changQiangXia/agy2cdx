@@ -66,7 +66,10 @@
     "default_fixed_overhead_sec": 300,
     "max_code_bytes": 1048576,
     "code_size_warn_bytes": 819200,
+    "ram_limit_gb": 30.0,
+    "chaos_scale": 3,
     "enforce_for_code_competition": true,
+    "enforce_chaos_for_code_competition": true,
     "enforce_for_classic_csv": false
   },
   "compute_routing": {

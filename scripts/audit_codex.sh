@@ -280,29 +280,9 @@ if [[ "${RC}" -ne 0 || ! -f "${RAW_OUT}" ]]; then
   exit "${RC:-1}"
 fi
 
-# Extract and validate JSON cleanly from Codex output
-python3 - "${RAW_OUT}" "${OUT_JSON}" "${MODE}" <<'PY'
-import json
-import pathlib
-import re
-import sys
-
-raw_path, out_path, mode = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
-text = raw_path.read_text(encoding="utf-8", errors="replace").strip()
-
-# Strip markdown fences if present
-fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
-candidate = fence.group(1) if fence else text
-if not candidate.startswith("{"):
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        candidate = candidate[start : end + 1]
-
-obj = json.loads(candidate)
-if mode != "notebook_blind_audit":
-    if obj.get("verdict") == "AUDIT_PASS" and int(obj.get("high_severity_count", 0)) > 0:
-        obj["verdict"] = "AUDIT_FAIL"
-out_path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-print(json.dumps(obj, indent=2, ensure_ascii=False))
-PY
+# Extract and validate JSON cleanly from Codex / DeepSeek Flash max output
+# (strips <think>/<reasoning> tags and scans last-to-first against required schema keys)
+python3 "${REPO_ROOT}/scripts/extract_codex_json.py" \
+  --raw "${RAW_OUT}" \
+  --out "${OUT_JSON}" \
+  --mode "${MODE}"

@@ -121,6 +121,20 @@ def main() -> int:
             lines.append(
                 f"- **Runtime / Code-Size Safety**: `{rb.get('status')}` | **Projected Kaggle Runtime**: `{proj.get('projected_total_min', 'N/A')} min` / `{round(float(proj.get('kaggle_timeout_limit_sec', 0)) / 60.0, 1)} min` (`utilization={proj.get('utilization_ratio', 'N/A')}`) | **Kernel Code Size**: `{csz.get('total_kb', 'N/A')} KB / 1024 KB` (`ok={csz.get('ok', 'N/A')}`) | `high_traps={len((rb.get('static_scan') or {}).get('high_traps', []))}`"
             )
+        best_chaos_p = comp_dir / "experiments" / best_id / "chaos_test_report.json"
+        if best_chaos_p.exists():
+            ch = cio.load_json(best_chaos_p)
+            pp = (ch.get("clean_pass") or {}).get("packaging_parity") or {}
+            mem = ch.get("memory") or {}
+            lines.append(
+                f"- **Kernel Chaos & Packaging Parity**: `{ch.get('status')}` | **Packaging Parity Max Diff**: `{pp.get('max_abs_diff', 'N/A')}` (ok=`{pp.get('ok')}`) | **Chaos Valid**: `{(ch.get('chaos_pass') or {}).get('submission_valid')}` | **Peak RSS**: `{mem.get('peak_rss_mb', 'N/A')} MB`"
+            )
+        kdir = comp_dir / cfg.get("code_competition", {}).get("kernel_dir", "submission_kernel")
+        if (kdir / "artifact_manifest.json").exists():
+            mf = cio.load_json(kdir / "artifact_manifest.json")
+            lines.append(
+                f"- **Dataset Artifact Manifest Lock**: `dataset={mf.get('dataset_ref')}@{mf.get('dataset_version')}` | **Locked Files**: `{mf.get('n_files')}` (SHA-256 verified)"
+            )
         lines.append("")
 
     # Full unedited experiment ledger (never hide failed/rejected runs!)

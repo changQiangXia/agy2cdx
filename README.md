@@ -57,10 +57,12 @@
 4. **线上探针紧致本地标尺（`lb_ruler.py`）**：
    - 当已积累 `≥ 3` 次用户批准的线上提交 LB 记录后，将其视为探针，严格通过 **Leave-One-Probe-Out (LOPO) 交叉验证**（对比 `uniform_oof`、`mean_fold`、方差惩罚 LCB、对抗验证密度加权与强 L2 正则化分折加权，防反过拟合探针）在本地校准出最紧致的标尺 `state/lb_ruler.json` 与线上迁移噪声门槛 `min_transferable_cv_gain`；
    - 校准生效后，`evaluate.py` 强制**双标尺一致门禁**——候选模型必须同时在主 CV 与紧致标尺上提升，尽可能保证本地提升能真实转化为线上提分。
-5. **提交防超时与 `< 1 MB` 代码体积硬门禁（`runtime_budget_check.py` + `submit_kaggle.sh`）**：
-   - **Kaggle 官方 `< 1 MB` 代码硬红线**：制作候选提交内核时严禁把权重、大字典/查表或 Notebook 输出塞进代码里（产物一律外挂 Kaggle Dataset 并清空 cell outputs），任何文件或 `submission_kernel/` 总大小 `≥ 1,048,576 bytes` 直接在毕业门禁与 `submit_kaggle.sh` 双重拦截；
-   - 结合隐藏测试集放大倍率与本地/Kaggle 硬件折算系数预测真实耗时，强制控制在 Kaggle 超时上限的 **70% 安全线以内**；
-   - 静态扫描离线联网陷阱（`pip install` / 非离线 `from_pretrained`）、死循环、慢速 `.iterrows()`/`.apply(axis=1)` 与缺失 `torch.no_grad()`，不通过则直接拦截毕业与 `submit_kaggle.sh`。
+5. **提交防超时、`< 1 MB` 代码体积、混沌压测与权重清单锁（`runtime_budget_check.py` + `kernel_chaos_test.py` + `manifest_lock.py`）**：
+   - **Kaggle 官方 `< 1 MB` 代码硬红线**：制作候选提交内核时严禁把权重、大字典/查表或 Notebook 输出塞进代码里（产物一律外挂私有 Kaggle Dataset 并清空 cell outputs），任何文件或 `submission_kernel/` 总大小 `≥ 1,048,576 bytes` 直接在毕业门禁与 `submit_kaggle.sh` 双重拦截；
+   - **私有 Dataset SHA-256 产物清单锁（`manifest_lock.py`）**：生成 `< 2 KB` 的 `artifact_manifest.json` + 启动自检助手 `_verify_manifest.py`，彻底杜绝“改了本地权重忘了更新 Kaggle Dataset 版本、线上静默跑旧权重”的灾难；
+   - **真机混沌压测与打包一致性（`kernel_chaos_test.py`）**：真机离线跑一遍 `submission_kernel/`，① 验证打包输出与 `best/test_pred.npy` 误差 `< 1e-5`，② 自动注入全 NaN、未见类别、极端值、乱序 ID 并放大 3× 压测，同时监控峰值 RAM，专治 `Submission Scoring Error`；
+   - **耗时推演与陷阱扫描（`runtime_budget_check.py`）**：保守推演隐藏测试集耗时强制 `≤ 70%` 安全线，静态拦截离线联网、`while True`、`.iterrows()` 与缺失 `torch.no_grad()`；
+   - **DeepSeek Flash max 实机解析加固与 10 秒冒烟脚本（`extract_codex_json.py` + `smoke_test_codex_live.sh`）**：自动剥离 `<think>/<reasoning>` 思考块并按 Schema 反向精准提取 JSON，开打前 10 秒一键验通本机 `codex` CLI 与 DeepSeek Flash 实机链路。
 6. **可迁移 `tricks_vault/`（纯净空库起步）**：
    - 零预置水货模块；只有实战跑出真提升、通过平台期检验与 Codex 红队 `AUDIT_PASS` 的 trick，才能经由 `scripts/promote_trick.py` 沉淀入库（只存搜索空间，不存死参数），供未来新比赛反复复用。
 
@@ -80,8 +82,9 @@ bash scripts/install_guards.sh
 # bash scripts/install_guards.sh --status
 # bash scripts/install_guards.sh --uninstall
 
-# 3. 探测环境与 5 个外部 Skill（Codex 默认自动继承 ~/.codex/config.toml 的 DeepSeek Flash max 配置）
+# 3. 探测环境与 5 个外部 Skill，并用 10 秒实机冒烟验通 Codex (DeepSeek Flash max)
 bash scripts/preflight_autodl.sh
+bash scripts/smoke_test_codex_live.sh
 ```
 
 > 可选：如需自定义 Codex 参数或开启 AutoDL 学术加速，复制 `config/codex.env.example` 为 `config/codex.env` 后修改即可。

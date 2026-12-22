@@ -35,6 +35,7 @@ import numpy as np
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import common_io as cio  # noqa: E402
+import manifest_lock as mlock  # noqa: E402
 
 
 def main() -> int:
@@ -242,6 +243,43 @@ def main() -> int:
             "path": str(rb_path),
         }
     checks["runtime_budget_verified"] = {"ok": c7_ok, "details": rb_summary}
+
+    # Sub-checks inside Gate 7 for Code Competitions: Chaos Stress Test + Artifact Manifest Lock
+    chaos_path = (comp_dir / "experiments" / best_id / "chaos_test_report.json") if best_id else None
+    chaos_required = bool(
+        (comp_mode == "code_notebook" and rb_cfg.get("enforce_chaos_for_code_competition", True))
+        or (chaos_path is not None and chaos_path.exists())
+    )
+    chaos_ok = True
+    chaos_summary: Dict[str, Any] = {"required": chaos_required}
+    if chaos_required:
+        if chaos_path is None or not chaos_path.exists():
+            chaos_ok = False
+            chaos_summary["error"] = "MISSING_CHAOS_TEST_REPORT: run scripts/kernel_chaos_test.py"
+        else:
+            cd = cio.load_json(chaos_path)
+            chaos_ok = bool(cd.get("passed", False))
+            chaos_summary.update({
+                "status": cd.get("status"),
+                "packaging_parity_ok": (cd.get("clean_pass") or {}).get("packaging_parity", {}).get("ok"),
+                "chaos_submission_valid": (cd.get("chaos_pass") or {}).get("submission_valid"),
+                "peak_rss_mb": (cd.get("memory") or {}).get("peak_rss_mb"),
+                "errors": cd.get("errors", []),
+            })
+    checks["runtime_budget_verified"]["chaos_test"] = chaos_summary
+
+    manifest_ok = True
+    manifest_summary: Dict[str, Any] = {"checked": False}
+    kdir = comp_dir / cfg.get("code_competition", {}).get("kernel_dir", "submission_kernel")
+    staging_dir = str(cfg.get("code_competition", {}).get("artifact_staging_dir") or "").strip()
+    if (kdir / "artifact_manifest.json").exists() and staging_dir:
+        m_ok, m_res = mlock.verify_manifest(comp_dir, pathlib.Path(staging_dir).resolve())
+        manifest_ok = m_ok
+        manifest_summary = {"checked": True, **m_res}
+    checks["runtime_budget_verified"]["artifact_manifest"] = manifest_summary
+
+    c7_ok = bool(c7_ok and chaos_ok and manifest_ok)
+    checks["runtime_budget_verified"]["ok"] = c7_ok
     if not c7_ok:
         missing.append("runtime_budget_verified")
 

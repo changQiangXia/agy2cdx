@@ -67,11 +67,13 @@ Never lose a medal to a Kaggle Notebook Timeout or get rejected by Kaggle's offi
    $$\text{projected\_sec} = \text{fixed\_overhead\_sec} + \frac{\text{bench\_elapsed\_sec}}{\text{bench\_samples}} \times \text{expected\_hidden\_test\_rows} \times \text{hardware\_speed\_ratio}$$
    - Must stay **`<= 70%`** of `kaggle_timeout_limit_sec` (leaving 30% headroom for Kaggle GPU/IO jitter and hidden test growth).
    - Account for hardware slowdown (`hardware_speed_ratio`: e.g. `2.0x` when local AutoDL/Colab L4/A100 is faster than Kaggle T4/P100!).
-3. **Mandatory Timeout & OOM Coding Discipline**:
+3. **Mandatory Timeout, OOM & Packaging Discipline**:
    - **Vectorize post-processing** (NumPy / Polars / vectorized Pandas — NEVER `.iterrows()` or `.apply(axis=1)` on test DataFrames!).
    - **Offline-safe loading**: `local_files_only=True` and `/kaggle/input/...` paths; zero `pip install` or online URL fetches inside `submission_kernel/`.
    - **Memory hygiene**: Wrap PyTorch inference in `torch.inference_mode()` (or `torch.no_grad()`), delete models & call `gc.collect(); torch.cuda.empty_cache()` between sequential models/folds.
    - **Soft Deadline Watchdog**: In multi-model ensembles, record `t_start = time.monotonic()` and check remaining budget before starting each secondary backbone/TTA pass; gracefully fall back to the completed primary backbone predictions if remaining time drops below a safe margin so a valid `submission.csv` is ALWAYS written!
+   - **Artifact SHA-256 Manifest Lock (`scripts/manifest_lock.py`)**: Lock all weights/tables staged for a private Kaggle Dataset into `submission_kernel/artifact_manifest.json` + `_verify_manifest.py` and call `verify_kaggle_artifacts("/kaggle/input/<slug>")` at kernel startup — prevents silently running stale dataset versions!
+   - **End-to-End Packaging Parity & Chaos Stress Test (`scripts/kernel_chaos_test.py`)**: Execute the actual packaged `submission_kernel/` offline on (a) real public `test.csv` asserting `max(|sub_pred - best_test_pred|) <= 1e-5` and (b) a synthetic 3× chaos test set (injected NaNs, unseen categories, extremes, shuffled IDs) asserting zero crash, valid ID alignment, zero NaNs, and peak RSS within Kaggle RAM limits!
 
 ## 8. Single-Use 10% OOF Lockbox (`N >= 5000`)
 - Never inspect Lockbox scores during iteration.

@@ -1181,6 +1181,207 @@ def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_kernel_chaos_and_packaging_parity(tmp_root: pathlib.Path) -> None:
+    print("[TEST 13] Kernel Chaos Stress Test & End-to-End Packaging Parity (kernel_chaos_test.py)...")
+    comp_dir = tmp_root / "chaos_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "chaos-demo", "--comp-dir", str(comp_dir),
+        "--mode", "code_notebook", "--metric", "rmse", "--higher-is-better", "false",
+    ]).returncode == 0
+
+    # Create synthetic public test.csv, sample_submission.csv, and expected best_test_pred.npy
+    test_csv = comp_dir / "data" / "test.csv"
+    sample_csv = comp_dir / "data" / "sample_submission.csv"
+    n_test = 60
+    expected_preds = []
+    with test_csv.open("w", newline="", encoding="utf-8") as tf, sample_csv.open("w", newline="", encoding="utf-8") as sf:
+        tw, sw = csv.writer(tf), csv.writer(sf)
+        tw.writerow(["id", "num_x", "cat_s"])
+        sw.writerow(["id", "target"])
+        for i in range(n_test):
+            x = float(i) * 0.5 + 1.0
+            tw.writerow([f"id_{i}", f"{x:.4f}", f"cat_{i % 3}"])
+            sw.writerow([f"id_{i}", "0.0"])
+            expected_preds.append(2.0 * x + 1.0)
+
+    exp_dir = comp_dir / "experiments" / "exp_001_pkg"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    best_test_npy = exp_dir / "test_pred.npy"
+    np.save(best_test_npy, np.asarray(expected_preds, dtype=np.float64))
+
+    kdir = comp_dir / "submission_kernel"
+    kdir.mkdir(parents=True, exist_ok=True)
+    infer_py = kdir / "infer.py"
+
+    # Case A: Drifted packaging (adds +0.05 offset) -> MUST FAIL PACKAGING_PARITY_DRIFT!
+    infer_py.write_text(
+        "import csv, os\n"
+        "with open(os.environ['AGY2CDX_TEST_CSV']) as f:\n"
+        "    rows = list(csv.DictReader(f))\n"
+        "with open(os.environ['AGY2CDX_OUT_CSV'], 'w', newline='') as f:\n"
+        "    w = csv.writer(f); w.writerow(['id', 'target'])\n"
+        "    for r in rows:\n"
+        "        x = float(r['num_x']) if r['num_x'] else 0.0\n"
+        "        w.writerow([r['id'], f'{2.0 * x + 1.05:.6f}'])\n",
+        encoding="utf-8",
+    )
+    r_drift = run([
+        sys.executable, str(SCRIPTS_DIR / "kernel_chaos_test.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_pkg",
+        "--kernel-cmd", f"{sys.executable} submission_kernel/infer.py",
+        "--test-csv", str(test_csv), "--best-test-pred", str(best_test_npy), "--chaos-scale", "2",
+    ])
+    assert r_drift.returncode != 0, "Drifted kernel must fail packaging parity!"
+    assert "PACKAGING_PARITY_DRIFT" in r_drift.stdout
+
+    # Case B: Exact on clean test, BUT crashes on empty/NaN string during Chaos Stress Pass -> MUST FAIL CHAOS_KERNEL_CRASH!
+    infer_py.write_text(
+        "import csv, os\n"
+        "with open(os.environ['AGY2CDX_TEST_CSV']) as f:\n"
+        "    rows = list(csv.DictReader(f))\n"
+        "with open(os.environ['AGY2CDX_OUT_CSV'], 'w', newline='') as f:\n"
+        "    w = csv.writer(f); w.writerow(['id', 'target'])\n"
+        "    for r in rows:\n"
+        "        x = float(r['num_x'])  # crashes on injected NaN/empty string!\n"
+        "        w.writerow([r['id'], f'{2.0 * x + 1.0:.6f}'])\n",
+        encoding="utf-8",
+    )
+    r_crash = run([
+        sys.executable, str(SCRIPTS_DIR / "kernel_chaos_test.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_pkg",
+        "--kernel-cmd", f"{sys.executable} submission_kernel/infer.py",
+        "--test-csv", str(test_csv), "--best-test-pred", str(best_test_npy), "--chaos-scale", "3",
+    ])
+    assert r_crash.returncode != 0, "NaN-fragile kernel must fail chaos stress test!"
+    assert "CHAOS_KERNEL_CRASH" in r_crash.stdout
+
+    # Case C: Defensive offline kernel handling NaNs, unseen tokens, extremes, shuffled IDs -> MUST PASS!
+    infer_py.write_text(
+        "import csv, math, os\n"
+        "with open(os.environ['AGY2CDX_TEST_CSV']) as f:\n"
+        "    rows = list(csv.DictReader(f))\n"
+        "with open(os.environ['AGY2CDX_OUT_CSV'], 'w', newline='') as f:\n"
+        "    w = csv.writer(f); w.writerow(['id', 'target'])\n"
+        "    for r in rows:\n"
+        "        try:\n"
+        "            x = float(r['num_x'])\n"
+        "            if not math.isfinite(x): x = 0.0\n"
+        "        except (ValueError, TypeError):\n"
+        "            x = 0.0\n"
+        "        w.writerow([r['id'], f'{2.0 * x + 1.0:.6f}'])\n",
+        encoding="utf-8",
+    )
+    r_ok = run([
+        sys.executable, str(SCRIPTS_DIR / "kernel_chaos_test.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_pkg",
+        "--kernel-cmd", f"{sys.executable} submission_kernel/infer.py",
+        "--test-csv", str(test_csv), "--best-test-pred", str(best_test_npy), "--chaos-scale", "3",
+    ])
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    out_ok = json.loads(r_ok.stdout)
+    assert out_ok["passed"] is True
+    assert out_ok["clean_pass"]["packaging_parity"]["ok"] is True
+    assert out_ok["chaos_pass"]["submission_valid"] is True
+    assert out_ok["chaos_pass"]["mutation"]["chaos_rows"] == n_test * 3
+    print("  -> PASS")
+
+
+def test_deepseek_think_extractor_and_smoke(tmp_root: pathlib.Path) -> None:
+    print("[TEST 14] DeepSeek <think> / Stray-Brace JSON Extractor & Live Smoke Script...")
+    raw_file = tmp_root / "tricky_audit_raw.txt"
+    out_file = tmp_root / "tricky_audit_parsed.json"
+    # Decoy braces in <think>, decoy JSON in prose, AND contradictory AUDIT_PASS with high_severity_count=2!
+    raw_file.write_text(
+        "<think>\nChecking {\"decoy\": true} and {\"verdict\": \"AUDIT_PASS\", \"exp_id\": \"fake\", \"high_severity_count\": 0}\n"
+        "</think>\n"
+        "Found suspicious dict `{\"alpha\": 1.03}` in cell 4. Final verdict:\n"
+        "```json\n"
+        "{\"exp_id\": \"exp_009\", \"audit_mode\": \"final_graduation\", \"verdict\": \"AUDIT_PASS\", "
+        "\"high_severity_count\": 2, \"medium_severity_count\": 0, \"findings\": [], "
+        "\"falsification_tests_proposed_or_run\": [], \"summary\": \"Found 2 leaks\"}\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    r = run([
+        sys.executable, str(SCRIPTS_DIR / "extract_codex_json.py"),
+        "--raw", str(raw_file), "--out", str(out_file), "--mode", "final_graduation",
+    ])
+    assert r.returncode == 0, r.stderr
+    parsed = json.loads(out_file.read_text(encoding="utf-8"))
+    assert parsed["exp_id"] == "exp_009"
+    # Safety invariant MUST auto-downgrade AUDIT_PASS -> AUDIT_FAIL because high_severity_count == 2!
+    assert parsed["verdict"] == "AUDIT_FAIL", f"Expected auto-downgrade to AUDIT_FAIL: {parsed}"
+
+    # Verify smoke_test_codex_live.sh --dry-run passes cleanly
+    r_sm = run(["bash", str(SCRIPTS_DIR / "smoke_test_codex_live.sh"), "--dry-run"])
+    assert r_sm.returncode == 0, r_sm.stdout + r_sm.stderr
+    sm_out = json.loads(r_sm.stdout)
+    assert sm_out["all_passed"] is True
+    print("  -> PASS")
+
+
+def test_artifact_manifest_lock(tmp_root: pathlib.Path) -> None:
+    print("[TEST 15] Private Kaggle Dataset Artifact SHA-256 Manifest Lock & Stale-Weight Detection...")
+    comp_dir = tmp_root / "manifest_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "manifest-demo", "--comp-dir", str(comp_dir),
+        "--mode", "code_notebook", "--metric", "rmse", "--higher-is-better", "false",
+    ]).returncode == 0
+
+    art_dir = tmp_root / "staged_dataset"
+    (art_dir / "folds").mkdir(parents=True, exist_ok=True)
+    w_file = art_dir / "folds" / "fold0.bin"
+    w_file.write_bytes(b"MODEL_WEIGHTS_V2_CLEAN_BYTES_12345")
+    (art_dir / "calibrator.json").write_text('{"temp": 1.08}\n', encoding="utf-8")
+
+    # Lock manifest + emit drop-in startup verifier
+    r_lock = run([
+        sys.executable, str(SCRIPTS_DIR / "manifest_lock.py"),
+        "--comp-dir", str(comp_dir), "--artifact-dir", str(art_dir),
+        "--dataset-ref", "changQiangXia/demo-weights", "--dataset-version", "v2", "--emit-verifier",
+    ])
+    assert r_lock.returncode == 0, r_lock.stderr
+    lock_info = json.loads(r_lock.stdout)
+    assert lock_info["n_files"] == 2 and lock_info["manifest_bytes"] < 4096
+    verifier_py = comp_dir / "submission_kernel" / "_verify_manifest.py"
+    assert verifier_py.exists() and verifier_py.stat().st_size < 2048
+
+    # Clean verify via CLI AND via drop-in kernel startup helper
+    r_v1 = run([
+        sys.executable, str(SCRIPTS_DIR / "manifest_lock.py"),
+        "--comp-dir", str(comp_dir), "--artifact-dir", str(art_dir), "--verify",
+    ])
+    assert r_v1.returncode == 0, r_v1.stdout
+
+    r_dropin_ok = run([
+        sys.executable, "-c",
+        f"import sys; sys.path.insert(0, {str(comp_dir / 'submission_kernel')!r}); "
+        f"from _verify_manifest import verify_kaggle_artifacts; "
+        f"res = verify_kaggle_artifacts({str(art_dir)!r}); assert res['ok'] is True"
+    ])
+    assert r_dropin_ok.returncode == 0, r_dropin_ok.stderr
+
+    # Mutate 1 byte of weight file (simulating forgot-to-bump stale Kaggle Dataset!) -> MUST FAIL!
+    w_file.write_bytes(b"MODEL_WEIGHTS_V1_STALE_BYTES_99999")
+    r_v2 = run([
+        sys.executable, str(SCRIPTS_DIR / "manifest_lock.py"),
+        "--comp-dir", str(comp_dir), "--artifact-dir", str(art_dir), "--verify",
+    ])
+    assert r_v2.returncode != 0, "Stale weight file must fail manifest_lock --verify!"
+    assert "SHA256_MISMATCH_STALE_OR_CORRUPT" in r_v2.stdout
+
+    r_dropin_fail = run([
+        sys.executable, "-c",
+        f"import sys; sys.path.insert(0, {str(comp_dir / 'submission_kernel')!r}); "
+        f"from _verify_manifest import verify_kaggle_artifacts; "
+        f"verify_kaggle_artifacts({str(art_dir)!r})"
+    ])
+    assert r_dropin_fail.returncode != 0 and "STALE_OR_CORRUPT" in r_dropin_fail.stderr
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -1206,8 +1407,11 @@ def main() -> int:
         test_runtime_timeout_gate(tmp_root)
         test_non_degradation_gate(tmp_root)
         test_probe_calibrated_lb_ruler(tmp_root)
+        test_kernel_chaos_and_packaging_parity(tmp_root)
+        test_deepseek_think_extractor_and_smoke(tmp_root)
+        test_artifact_manifest_lock(tmp_root)
 
-    print("\nALL 12 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 15 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

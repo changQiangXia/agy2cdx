@@ -49,9 +49,10 @@ Before improvising tools, run [preflight_autodl.sh](./scripts/preflight_autodl.s
 
 ### Phase 0 — Competition Setup, CV Design & Lockbox Seal (Once)
 Read [phase0_cv_and_audit.md](./references/phase0_cv_and_audit.md) before locking folds.
-1. Run preflight & initialize workspace:
+1. Run preflight, verify live Codex (DeepSeek Flash max) connectivity once per host, and initialize workspace:
    ```bash
    bash scripts/preflight_autodl.sh
+   bash scripts/smoke_test_codex_live.sh
    bash scripts/init_competition.sh --slug <slug> --comp-dir <comp_dir> --mode <classic_csv|code_notebook> --metric <name> --higher-is-better <true|false> --activate
    ```
 2. Gather competition facts via `nvidia-kaggle-skill` (`fetch_competition_info.py`) and classify submission mode (`classic_csv` vs `code_notebook` per `agentic-kaggle-skill`).
@@ -119,12 +120,15 @@ Repeat until Graduation Gate passes or Circuit Breaker fires:
 
 ### Phase 4 — Final LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
 1. Run **Stage 4 Leave-One-Out Ablation** on the candidate multi-step post-processing/ensemble chain, pruning every redundant step and saving `experiments/<best_exp_id>/loo_ablation.json`.
-2. For `code_notebook` competitions (and any slow/ensemble inference pipeline), have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (with `local_files_only=True`, `torch.inference_mode()`, `gc.collect()`/`cuda.empty_cache()`, and a soft deadline watchdog) and run the mandatory **Runtime / Timeout Gate**:
+2. For `code_notebook` competitions (and any slow/ensemble inference pipeline), have Codex build the offline-reproducible Kaggle consumer notebook in `submission_kernel/` (strictly `< 1 MB`, `local_files_only=True`, `torch.inference_mode()`, `gc.collect()`/`cuda.empty_cache()`, soft deadline watchdog), lock any external Kaggle Dataset weights with [manifest_lock.py](./scripts/manifest_lock.py) (emitting `_verify_manifest.py`), and pass BOTH **Runtime/Code-Size Gate** and **End-to-End Chaos & Packaging Parity Test**:
    ```bash
+   python3 scripts/manifest_lock.py --comp-dir <comp_dir> --artifact-dir <dataset_staging_dir> --dataset-ref <owner/slug> --emit-verifier
    python3 scripts/runtime_budget_check.py --comp-dir <comp_dir> --exp-id <best_exp_id> \
      --bench-samples <N> --bench-elapsed-sec <S> --expected-hidden-test-rows <M> --hardware-speed-ratio <R>
+   python3 scripts/kernel_chaos_test.py --comp-dir <comp_dir> --exp-id <best_exp_id> \
+     --kernel-cmd "<offline_kernel_cmd>" --test-csv <data/test.csv> --best-test-pred <experiments/best/test_pred.npy>
    ```
-   If `utilization_ratio > 0.70` or any HIGH static timeout trap is found, prune models/TTA or vectorize BEFORE graduating!
+   If `utilization_ratio > 0.70`, code `>= 1 MB`, any HIGH static trap, packaging parity drift `> 1e-5`, or chaos crash occurs, fix/prune BEFORE graduating!
 3. Run mandatory **Final Codex Red-Team Audit**:
    ```bash
    bash scripts/audit_codex.sh --mode final_graduation --comp-dir <comp_dir> --exp-id <best_exp_id> --out <comp_dir>/experiments/<best_exp_id>/final_audit.json

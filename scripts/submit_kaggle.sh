@@ -19,6 +19,7 @@ EXP_ID=""
 MESSAGE=""
 SUB_FILE=""
 KERNEL_DIR=""
+ARTIFACT_DIR=""
 DRY_RUN=0
 FORCE_UNGRADUATED=0
 
@@ -29,10 +30,11 @@ while [[ $# -gt 0 ]]; do
     --message) MESSAGE="$2"; shift 2 ;;
     --submission-file) SUB_FILE="$2"; shift 2 ;;
     --kernel-dir) KERNEL_DIR="$2"; shift 2 ;;
+    --artifact-dir) ARTIFACT_DIR="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --force-ungraduated) FORCE_UNGRADUATED=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message MSG [--submission-file PATH] [--kernel-dir PATH] [--dry-run] [--force-ungraduated]"
+      echo "Usage: bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message MSG [--submission-file PATH] [--kernel-dir PATH] [--artifact-dir PATH] [--dry-run] [--force-ungraduated]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -68,7 +70,13 @@ if not force_flag:
     if rb_path.exists():
         rb = json.loads(rb_path.read_text(encoding="utf-8"))
         if not rb.get("passed", False):
-            print(f"ERROR: Submission blocked due to timeout risk (runtime_budget status={rb.get('status')}).", file=sys.stderr)
+            print(f"ERROR: Submission blocked due to timeout/code-size risk (runtime_budget status={rb.get('status')}).", file=sys.stderr)
+            sys.exit(2)
+    chaos_path = comp_dir / "experiments" / exp_id / "chaos_test_report.json"
+    if chaos_path.exists():
+        ch = json.loads(chaos_path.read_text(encoding="utf-8"))
+        if not ch.get("passed", False):
+            print(f"ERROR: Submission blocked — kernel_chaos_test.py FAILED ({ch.get('errors')}).", file=sys.stderr)
             sys.exit(2)
 
 print(json.dumps({
@@ -76,6 +84,7 @@ print(json.dumps({
     "mode": cfg.get("competition_mode", "classic_csv"),
     "sample_sub": cfg.get("sample_submission_path", ""),
     "kernel_dir": cfg.get("code_competition", {}).get("kernel_dir", "submission_kernel"),
+    "artifact_staging_dir": cfg.get("code_competition", {}).get("artifact_staging_dir", ""),
     "best_cv": state.get("best_cv"),
 }))
 PY
@@ -112,6 +121,15 @@ if total >= LIMIT:
     sys.exit(2)
 print(f"[agy2cdx] Kernel code size verified: {total / 1024.0:.1f} KB (< 1024 KB Kaggle limit)")
 PY
+  # Verify SHA-256 artifact manifest if present and an artifact staging dir is configured
+  if [[ -z "${ARTIFACT_DIR}" ]]; then
+    ARTIFACT_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("artifact_staging_dir",""))' "${META_JSON}")"
+  fi
+  if [[ -f "${KERNEL_DIR}/artifact_manifest.json" && -n "${ARTIFACT_DIR}" ]]; then
+    python3 "${REPO_ROOT}/scripts/manifest_lock.py" \
+      --comp-dir "${COMP_DIR}" --artifact-dir "${ARTIFACT_DIR}" \
+      --manifest "${KERNEL_DIR}/artifact_manifest.json" --verify
+  fi
   echo "[agy2cdx] Mode=code_notebook | slug=${SLUG} | exp=${EXP_ID} | kernel_dir=${KERNEL_DIR}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "[agy2cdx][DRY-RUN] Would push/submit kernel from ${KERNEL_DIR} with message: ${MESSAGE}"
