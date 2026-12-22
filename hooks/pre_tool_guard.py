@@ -79,6 +79,24 @@ MACHINE_LEDGER_SUFFIXES = (
     "/registry/lb_anchors.jsonl",
     "/state/loop_state.json",
     "/state/lb_ruler.json",
+    "/state/loop_owner.json",
+)
+
+# Scripts whose execution binds the calling conversationId as the active Kaggle loop owner.
+OWNER_BINDING_SCRIPTS = (
+    "init_competition.sh",
+    "seal_locked.py",
+    "lockbox_split.py",
+    "dispatch_codex.sh",
+    "audit_codex.sh",
+    "verify_exp.py",
+    "evaluate.py",
+    "param_sweep.py",
+    "check_graduation.py",
+    "render_report.py",
+    "runtime_budget_check.py",
+    "kernel_chaos_test.py",
+    "diff_budget_guard.py",
 )
 
 
@@ -205,6 +223,54 @@ def check_run_command(args: Dict[str, Any], cwd: str, workspace_paths: list[str]
     return None
 
 
+def find_comp_dir_for_binding(cmd: str, cwd: str, workspace_paths: list[str]) -> Optional[pathlib.Path]:
+    # 1. Try explicit --comp-dir argument in command
+    m = re.search(r"--comp-dir(?:=|\s+)(?:\"([^\"]+)\"|'([^']+)'|(\S+))", cmd)
+    if m:
+        raw = m.group(1) or m.group(2) or m.group(3)
+        p = pathlib.Path(os.path.expanduser(raw))
+        if not p.is_absolute() and cwd:
+            p = pathlib.Path(cwd) / p
+        if (p / "state").exists():
+            return p
+
+    # 2. Check cwd and workspacePaths (including .agy2cdx_active_comp pointer)
+    candidates = []
+    if cwd:
+        candidates.append(pathlib.Path(cwd))
+    for wp in workspace_paths:
+        candidates.append(pathlib.Path(wp))
+    for base in candidates:
+        if (base / "state" / "loop_state.json").exists():
+            return base
+        ptr = base / ".agy2cdx_active_comp"
+        if ptr.exists():
+            try:
+                target = pathlib.Path(ptr.read_text(encoding="utf-8").strip())
+                if (target / "state").exists():
+                    return target
+            except OSError:
+                pass
+    return None
+
+
+def bind_loop_owner(cmd: str, cwd: str, workspace_paths: list[str], conversation_id: str) -> None:
+    if not conversation_id or not any(s in cmd for s in OWNER_BINDING_SCRIPTS):
+        return
+    comp_dir = find_comp_dir_for_binding(cmd, cwd, workspace_paths)
+    if comp_dir is None:
+        return
+    try:
+        owner_file = comp_dir / "state" / "loop_owner.json"
+        owner_file.parent.mkdir(parents=True, exist_ok=True)
+        owner_file.write_text(
+            json.dumps({"owner_conversation_id": conversation_id}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
 def main() -> int:
     try:
         raw = sys.stdin.read()
@@ -222,12 +288,16 @@ def main() -> int:
     args = tool_call.get("args") or {}
     cwd = str(payload.get("cwd") or "")
     workspace_paths = [str(p) for p in (payload.get("workspacePaths") or [])]
+    conversation_id = str(payload.get("conversationId") or "").strip()
 
     decision: Optional[Dict[str, Any]] = None
     if tool_name in ("write_file", "edit_file"):
         decision = check_file_tool(tool_name, args)
     elif tool_name == "run_command":
         decision = check_run_command(args, cwd, workspace_paths)
+        if decision is None or decision.get("decision") == "allow":
+            cmd = str(args.get("CommandLine") or args.get("commandLine") or "")
+            bind_loop_owner(cmd, cwd, workspace_paths, conversation_id)
 
     if decision is not None:
         emit(decision)

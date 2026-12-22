@@ -141,26 +141,70 @@ def test_pre_tool_guard(comp_dir: pathlib.Path) -> None:
 
 
 def test_stop_hook(comp_dir: pathlib.Path, non_kaggle_dir: pathlib.Path) -> None:
-    print("[TEST 2] Stop Hook (Graduation Gate enforcement & safety valves)...")
+    print("[TEST 2] Stop Hook (Graduation Gate, /btw bypass, conversationId isolation, & zero-progress breaker)...")
     stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
+    guard = [sys.executable, str(HOOKS_DIR / "pre_tool_guard.py")]
+    art_dir = comp_dir.parent / "hook_artifacts"
+
+    # Bind owner conversationId via PreToolUse running an agy2cdx script
+    r_bind = run(guard, stdin_text=json.dumps({
+        "conversationId": "main-conv-001",
+        "toolCall": {"id": "b1", "name": "run_command", "args": {"CommandLine": f"python3 scripts/evaluate.py --comp-dir {comp_dir} --help"}},
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_bind.stdout).get("decision") == "allow"
+    assert (comp_dir / "state" / "loop_owner.json").exists()
 
     # Non-Kaggle session -> allow stop immediately with explicit decision="stop"
     r = run(stop, stdin_text=json.dumps({
+        "conversationId": "other-conv",
         "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
         "cwd": str(non_kaggle_dir), "workspacePaths": [str(non_kaggle_dir)],
     }))
     assert json.loads(r.stdout).get("decision") == "stop", f"Expected decision=stop on non-Kaggle dir, got {r.stdout}"
 
-    # Active ungraduated Kaggle loop -> MUST block stop with decision=continue
+    # /btw side-branch in SAME cwd -> MUST stop immediately!
+    r_btw = run(stop, stdin_text=json.dumps({
+        "conversationId": "btw-branch-999",
+        "lastUserInput": "/btw 顺便问一下这个指标怎么算",
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_btw.stdout).get("decision") == "stop", f"/btw branch must never be trapped: {r_btw.stdout}"
+
+    # Any DIFFERENT conversationId (e.g. /btw without /btw in lastUserInput or second chat tab) -> MUST stop immediately!
+    r_other = run(stop, stdin_text=json.dumps({
+        "conversationId": "side-tab-002",
+        "lastUserInput": "顺便问个问题",
+        "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_other.stdout).get("decision") == "stop", f"Non-owner conversation must stop immediately: {r_other.stdout}"
+
+    # Owner conversation on first premature stop -> MUST block with decision=continue
     r = run(stop, stdin_text=json.dumps({
+        "conversationId": "main-conv-001",
+        "artifactDirectoryPath": str(art_dir),
+        "continuationActive": False,
         "executionNum": 0, "terminationReason": "NO_TOOL_CALL",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
     out = json.loads(r.stdout)
-    assert out.get("decision") == "continue", f"Expected continue before graduation, got {out}"
+    assert out.get("decision") == "continue", f"Expected continue for owner before graduation, got {out}"
+
+    # Zero-progress continuationActive -> MUST allow stop cleanly so it NEVER loops infinitely!
+    r_zp = run(stop, stdin_text=json.dumps({
+        "conversationId": "main-conv-001",
+        "artifactDirectoryPath": str(art_dir),
+        "continuationActive": True,
+        "executionNum": 1, "terminationReason": "NO_TOOL_CALL",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_zp.stdout).get("decision") == "stop", f"Zero-progress continuation must stop cleanly: {r_zp.stdout}"
 
     # USER_CANCELED -> MUST allow stop immediately with decision="stop"
     r = run(stop, stdin_text=json.dumps({
+        "conversationId": "main-conv-001",
         "executionNum": 0, "terminationReason": "USER_CANCELED",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
