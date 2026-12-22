@@ -58,13 +58,16 @@ Once you organically accumulate `M >= 3` **user-approved** online submissions wi
    - Once `state/lb_ruler.json` reaches `CALIBRATED`, `evaluate.py` evaluates every new candidate on BOTH the primary locked metric AND the Tight Local Ruler (`ruler_delta_vs_best > 0`), rejecting candidates with `RULER_DISAGREEMENT` so local gains maximize real online transfer.
    - Also tracks `min_transferable_cv_gain` (CV-LB noise band) so you avoid wasting daily submission slots on gains smaller than the CV-LB residual noise floor!
 
-## 7. Submission Timeout Prevention Gate (`scripts/runtime_budget_check.py`)
-Never lose a medal to a Kaggle Notebook Timeout on hidden private test data!
-1. **Conservative Hidden-Test Projection**:
+## 7. Submission Timeout & `< 1 MB` Code-Size Prevention Gate (`scripts/runtime_budget_check.py`)
+Never lose a medal to a Kaggle Notebook Timeout or get rejected by Kaggle's official **1 MB code upload limit**!
+1. **Official `< 1 MB` Submitted Code Size Limit (`max_code_bytes = 1,048,576`)**:
+   - Every candidate kernel under `submission_kernel/` MUST stay strictly **`< 1 MB`** (warn at `800 KB`, hard FAIL at `>= 1,048,576` bytes for any individual file OR total kernel directory payload).
+   - **Never inline** serialized models, lookup dicts/arrays, large prompt templates, base64 blobs, or saved `.ipynb` outputs/images inside submitted code! Put all artifacts into a private Kaggle Dataset (via `agentic-kaggle-skill/scripts/prepare_kaggle_dataset.py`), strip all cell outputs before pushing, and keep the kernel itself pure, modular code (typically `< 100 KB`).
+2. **Conservative Hidden-Test Projection**:
    $$\text{projected\_sec} = \text{fixed\_overhead\_sec} + \frac{\text{bench\_elapsed\_sec}}{\text{bench\_samples}} \times \text{expected\_hidden\_test\_rows} \times \text{hardware\_speed\_ratio}$$
    - Must stay **`<= 70%`** of `kaggle_timeout_limit_sec` (leaving 30% headroom for Kaggle GPU/IO jitter and hidden test growth).
    - Account for hardware slowdown (`hardware_speed_ratio`: e.g. `2.0x` when local AutoDL/Colab L4/A100 is faster than Kaggle T4/P100!).
-2. **Mandatory Timeout & OOM Coding Discipline**:
+3. **Mandatory Timeout & OOM Coding Discipline**:
    - **Vectorize post-processing** (NumPy / Polars / vectorized Pandas — NEVER `.iterrows()` or `.apply(axis=1)` on test DataFrames!).
    - **Offline-safe loading**: `local_files_only=True` and `/kaggle/input/...` paths; zero `pip install` or online URL fetches inside `submission_kernel/`.
    - **Memory hygiene**: Wrap PyTorch inference in `torch.inference_mode()` (or `torch.no_grad()`), delete models & call `gc.collect(); torch.cuda.empty_cache()` between sequential models/folds.

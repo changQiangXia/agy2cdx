@@ -12,8 +12,9 @@
 - **Why it should improve the official metric** (mechanism, not guesswork):
 - **Surgical restraint & scope**:
   - If adding a custom module or conflict-row post-processing (`surgical_override`): target ONLY high-confidence conflict rows (`modification_rate <= 5%`, `surgical_precision >= 70%` — better to flip fewer than cause collateral damage).
-- **Runtime / Timeout safety**:
+- **Runtime / Timeout & `< 1 MB` Code Size safety**:
   - Keep inference/post-processing vectorized (NO slow Python row loops like `iterrows()`/`.apply(axis=1)` on test set); projected Kaggle hidden-test runtime MUST stay `<= 70%` of official timeout limit.
+  - Submitted kernel code (`submission_kernel/`) MUST be strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle limit). NEVER inline lookup tables, weights, large dicts/arrays, or heavy notebook cell outputs — offload artifacts to a private Kaggle Dataset and strip outputs!
 - **Expected Nested OOF CV direction & minimum meaningful gain**:
 - **Failure / Reject criterion**:
 

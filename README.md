@@ -57,7 +57,8 @@
 4. **线上探针紧致本地标尺（`lb_ruler.py`）**：
    - 当已积累 `≥ 3` 次用户批准的线上提交 LB 记录后，将其视为探针，严格通过 **Leave-One-Probe-Out (LOPO) 交叉验证**（对比 `uniform_oof`、`mean_fold`、方差惩罚 LCB、对抗验证密度加权与强 L2 正则化分折加权，防反过拟合探针）在本地校准出最紧致的标尺 `state/lb_ruler.json` 与线上迁移噪声门槛 `min_transferable_cv_gain`；
    - 校准生效后，`evaluate.py` 强制**双标尺一致门禁**——候选模型必须同时在主 CV 与紧致标尺上提升，尽可能保证本地提升能真实转化为线上提分。
-5. **提交防超时硬门禁（`runtime_budget_check.py`）**：
+5. **提交防超时与 `< 1 MB` 代码体积硬门禁（`runtime_budget_check.py` + `submit_kaggle.sh`）**：
+   - **Kaggle 官方 `< 1 MB` 代码硬红线**：制作候选提交内核时严禁把权重、大字典/查表或 Notebook 输出塞进代码里（产物一律外挂 Kaggle Dataset 并清空 cell outputs），任何文件或 `submission_kernel/` 总大小 `≥ 1,048,576 bytes` 直接在毕业门禁与 `submit_kaggle.sh` 双重拦截；
    - 结合隐藏测试集放大倍率与本地/Kaggle 硬件折算系数预测真实耗时，强制控制在 Kaggle 超时上限的 **70% 安全线以内**；
    - 静态扫描离线联网陷阱（`pip install` / 非离线 `from_pretrained`）、死循环、慢速 `.iterrows()`/`.apply(axis=1)` 与缺失 `torch.no_grad()`，不通过则直接拦截毕业与 `submit_kaggle.sh`。
 6. **可迁移 `tricks_vault/`（纯净空库起步）**：

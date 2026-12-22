@@ -64,6 +64,8 @@
     "hard_fail_ratio": 0.85,
     "default_hardware_speed_ratio": 2.0,
     "default_fixed_overhead_sec": 300,
+    "max_code_bytes": 1048576,
+    "code_size_warn_bytes": 819200,
     "enforce_for_code_competition": true,
     "enforce_for_classic_csv": false
   },

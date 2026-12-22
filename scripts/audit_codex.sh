@@ -189,7 +189,7 @@ CHECKLIST TO ATTACK RUTHLESSLY:
 4. Is there ANY target/feature/scaler/encoder leakage across folds or from test set? -> HIGH severity DATA_LEAKAGE.
 5. Does test inference/post-processing match validation/OOF pipeline 100% identically? -> HIGH severity INFERENCE_PARITY_BUG.
 6. Does custom post-processing violate Minimally Invasive Surgery (excessive collateral damage `n_hurt`, touching broad low-confidence regions instead of a tiny high-confidence conflict subset) or cause fold/quantile-slice degradation ("robbing one fold/slice to pump mean CV")? -> HIGH severity EXCESSIVE_COLLATERAL_DAMAGE or FOLD_OR_SLICE_DEGRADATION.
-7. Could inference/post-processing/submission kernel TIME OUT or OOM on Kaggle's larger hidden private test set (slow row loops, missing `torch.no_grad()`, online `from_pretrained()`, >70% timeout budget utilization, no deadline fallback)? -> HIGH severity TIMEOUT_OR_OOM_RISK.
+7. Could inference/post-processing/submission kernel TIME OUT, OOM, or EXCEED Kaggle's official `< 1 MB` submitted code size limit (slow row loops, missing `torch.no_grad()`, online `from_pretrained()`, >70% timeout budget, embedded large tables/outputs/weights inside `.ipynb`/`.py` pushing code `>= 1 MB`)? -> HIGH severity TIMEOUT_OR_OOM_RISK or CODE_SIZE_OVER_1MB.
 8. Only output \`verdict: "AUDIT_PASS"\` if \`high_severity_count == 0\` and you genuinely failed to falsify the result.
 
 Return ONLY valid JSON conforming to this schema:

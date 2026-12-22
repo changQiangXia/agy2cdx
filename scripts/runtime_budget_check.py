@@ -141,6 +141,90 @@ def scan_timeout_traps(scan_dirs: List[pathlib.Path], strict_offline: bool) -> D
     }
 
 
+def check_kernel_code_size(
+    kernel_dir: pathlib.Path,
+    max_code_bytes: int = 1048576,
+    warn_bytes: int = 819200,
+) -> Dict[str, Any]:
+    """Enforce Kaggle's official < 1 MB (1,048,576 bytes) submitted code size limit."""
+    if not kernel_dir.exists():
+        return {
+            "checked": False,
+            "ok": True,
+            "max_code_bytes": max_code_bytes,
+            "total_bytes": 0,
+            "largest_file_bytes": 0,
+            "oversized_files": [],
+            "warnings": [],
+        }
+
+    total_bytes = 0
+    largest_bytes = 0
+    largest_file = ""
+    oversized: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    files_detail: List[Dict[str, Any]] = []
+
+    for fpath in sorted(kernel_dir.rglob("*")):
+        if not fpath.is_file() or "__pycache__" in fpath.parts or fpath.name.startswith("."):
+            continue
+        sz = int(fpath.stat().st_size)
+        rel = str(fpath.relative_to(kernel_dir))
+        total_bytes += sz
+        if sz > largest_bytes:
+            largest_bytes = sz
+            largest_file = rel
+        files_detail.append({"file": rel, "bytes": sz, "kb": round(sz / 1024.0, 2)})
+
+        if sz >= max_code_bytes:
+            hint = "Offload lookup tables/weights/artifacts to a private Kaggle Dataset; keep kernel code lean."
+            if fpath.suffix == ".ipynb":
+                hint = "Strip cell outputs/embedded images from .ipynb AND offload large inline tables/arrays to a Kaggle Dataset."
+            oversized.append({"file": rel, "bytes": sz, "limit_bytes": max_code_bytes, "hint": hint})
+        elif sz >= warn_bytes:
+            warnings.append(f"CODE_SIZE_WARN: '{rel}' is {sz / 1024.0:.1f} KB (approaching Kaggle 1024 KB limit).")
+
+        # Check for large embedded outputs in .ipynb even if still under 1MB
+        if fpath.suffix == ".ipynb" and sz >= 262144:
+            try:
+                nb = json.loads(fpath.read_text(encoding="utf-8", errors="replace"))
+                stripped = dict(nb)
+                stripped["cells"] = [{**c, "outputs": []} if c.get("cell_type") == "code" else c for c in nb.get("cells", [])]
+                stripped_bytes = len(json.dumps(stripped).encode("utf-8"))
+                if sz - stripped_bytes > 100000:
+                    warnings.append(
+                        f"NOTEBOOK_OUTPUT_BLOAT: '{rel}' has {(sz - stripped_bytes) / 1024.0:.1f} KB of saved cell outputs; strip outputs before push."
+                    )
+            except Exception:
+                pass
+
+    total_over = total_bytes >= max_code_bytes
+    if total_over and not oversized:
+        oversized.append({
+            "file": "<total submission_kernel payload>",
+            "bytes": total_bytes,
+            "limit_bytes": max_code_bytes,
+            "hint": "Total submission_kernel directory size >= 1 MB. Remove stray data/weights and offload them to a Kaggle Dataset.",
+        })
+    elif not total_over and total_bytes >= warn_bytes:
+        warnings.append(f"TOTAL_KERNEL_SIZE_WARN: total submission_kernel size is {total_bytes / 1024.0:.1f} KB (limit 1024 KB).")
+
+    ok = (not total_over) and (len(oversized) == 0)
+    return {
+        "checked": True,
+        "ok": ok,
+        "max_code_bytes": max_code_bytes,
+        "warn_bytes": warn_bytes,
+        "total_bytes": total_bytes,
+        "total_kb": round(total_bytes / 1024.0, 2),
+        "largest_file": largest_file,
+        "largest_file_bytes": largest_bytes,
+        "oversized_files": oversized,
+        "warnings": warnings,
+        "files": files_detail,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify Kaggle submission runtime budget and static timeout traps")
     parser.add_argument("--comp-dir", required=True)
@@ -153,6 +237,7 @@ def main() -> int:
     parser.add_argument("--fixed-overhead-sec", type=float, default=None)
     parser.add_argument("--timeout-limit-sec", type=float, default=None)
     parser.add_argument("--safety-margin-ratio", type=float, default=None)
+    parser.add_argument("--max-code-bytes", type=int, default=None, help="Kaggle submitted code size limit in bytes (default 1048576 = 1MB)")
     parser.add_argument("--scan-dir", action="append", default=[], help="Extra dir/file to scan for timeout traps")
     args = parser.parse_args()
 
@@ -202,7 +287,13 @@ def main() -> int:
     strict_offline = (comp_mode == "code_notebook") or (kdir.exists() and any(kdir.iterdir()))
     static_scan = scan_timeout_traps(scan_dirs, strict_offline=strict_offline)
 
-    if not static_scan["static_ok"]:
+    max_code_bytes = int(args.max_code_bytes if args.max_code_bytes is not None else rb_cfg.get("max_code_bytes", 1048576))
+    warn_code_bytes = int(rb_cfg.get("code_size_warn_bytes", 819200))
+    code_size = check_kernel_code_size(kdir, max_code_bytes=max_code_bytes, warn_bytes=warn_code_bytes)
+
+    if not code_size["ok"]:
+        status = "FAIL_CODE_SIZE_OVER_1MB"
+    elif not static_scan["static_ok"]:
         status = "FAIL_STATIC_TIMEOUT_TRAP"
     elif utilization > hard_fail_ratio:
         status = "FAIL_TIMEOUT_RISK"
@@ -235,6 +326,7 @@ def main() -> int:
             "utilization_ratio": round(utilization, 4),
             "headroom_sec": round(timeout_limit - projected_total_sec, 2),
         },
+        "code_size": code_size,
         "static_scan": static_scan,
     }
 

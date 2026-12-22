@@ -94,6 +94,24 @@ if [[ "${MODE}" == "code_notebook" ]]; then
     echo "ERROR: Code competition kernel dir not found: ${KERNEL_DIR}" >&2
     exit 1
   fi
+  # Hard Kaggle official rule: submitted kernel code MUST be strictly < 1 MB (1,048,576 bytes)
+  python3 - "${KERNEL_DIR}" <<'PY'
+import pathlib, sys
+kdir = pathlib.Path(sys.argv[1])
+LIMIT = 1048576
+total = 0
+for p in kdir.rglob("*"):
+    if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith("."):
+        sz = p.stat().st_size
+        total += sz
+        if sz >= LIMIT:
+            print(f"ERROR: Kaggle official <1MB code limit violated by '{p.name}' ({sz} bytes >= {LIMIT}). Offload artifacts to a Kaggle Dataset and strip notebook outputs.", file=sys.stderr)
+            sys.exit(2)
+if total >= LIMIT:
+    print(f"ERROR: Kaggle official <1MB code limit violated by total kernel dir size ({total} bytes >= {LIMIT}).", file=sys.stderr)
+    sys.exit(2)
+print(f"[agy2cdx] Kernel code size verified: {total / 1024.0:.1f} KB (< 1024 KB Kaggle limit)")
+PY
   echo "[agy2cdx] Mode=code_notebook | slug=${SLUG} | exp=${EXP_ID} | kernel_dir=${KERNEL_DIR}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "[agy2cdx][DRY-RUN] Would push/submit kernel from ${KERNEL_DIR} with message: ${MESSAGE}"

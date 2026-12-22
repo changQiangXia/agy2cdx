@@ -880,7 +880,26 @@ def test_runtime_timeout_gate(tmp_root: pathlib.Path) -> None:
     assert out_trap["status"] == "FAIL_STATIC_TIMEOUT_TRAP"
     assert any(t["rule"] == "HF_ONLINE_FROM_PRETRAINED" for t in out_trap["static_scan"]["high_traps"])
 
-    # Case C: Clean offline vectorized kernel + fast runtime within 70% safety budget -> MUST PASS!
+    # Case B2: Fast runtime + clean code, BUT submitted notebook >= 1 MB (Kaggle official 1MB code limit) -> MUST FAIL!
+    bloated_nb = kdir / "submit.ipynb"
+    bloated_nb.write_text(
+        json.dumps({"cells": [{"cell_type": "code", "source": ["x = 1\n"], "outputs": [{"text": "A" * 1100000}]}]}),
+        encoding="utf-8",
+    )
+    r_big = run([
+        sys.executable, str(SCRIPTS_DIR / "runtime_budget_check.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_infer",
+        "--bench-samples", "1000", "--bench-elapsed-sec", "5.0",
+        "--expected-hidden-test-rows", "50000", "--hardware-speed-ratio", "2.0",
+        "--timeout-limit-sec", "32400",
+    ])
+    assert r_big.returncode != 0, "Notebook >= 1 MB must fail Kaggle code size gate!"
+    out_big = json.loads(r_big.stdout)
+    assert out_big["status"] == "FAIL_CODE_SIZE_OVER_1MB"
+    assert out_big["code_size"]["ok"] is False
+    bloated_nb.unlink()
+
+    # Case C: Clean offline vectorized kernel (< 1 MB) + fast runtime within 70% safety budget -> MUST PASS!
     bad_kernel.write_text(
         "import gc, time, torch\n"
         "from transformers import AutoModel\n"
@@ -901,6 +920,7 @@ def test_runtime_timeout_gate(tmp_root: pathlib.Path) -> None:
     assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
     out_ok = json.loads(r_ok.stdout)
     assert out_ok["status"] == "PASS" and out_ok["passed"] is True
+    assert out_ok["code_size"]["ok"] is True and out_ok["code_size"]["total_bytes"] < 1048576
     assert out_ok["projection"]["utilization_ratio"] < 0.10
     print("  -> PASS")
 

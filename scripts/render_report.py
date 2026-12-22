@@ -117,8 +117,9 @@ def main() -> int:
         if best_rb_p.exists():
             rb = cio.load_json(best_rb_p)
             proj = rb.get("projection") or {}
+            csz = rb.get("code_size") or {}
             lines.append(
-                f"- **Runtime / Timeout Safety**: `{rb.get('status')}` | **Projected Kaggle Runtime**: `{proj.get('projected_total_min', 'N/A')} min` / `{round(float(proj.get('kaggle_timeout_limit_sec', 0)) / 60.0, 1)} min` (`utilization={proj.get('utilization_ratio', 'N/A')}`, `high_traps={len((rb.get('static_scan') or {}).get('high_traps', []))}`)"
+                f"- **Runtime / Code-Size Safety**: `{rb.get('status')}` | **Projected Kaggle Runtime**: `{proj.get('projected_total_min', 'N/A')} min` / `{round(float(proj.get('kaggle_timeout_limit_sec', 0)) / 60.0, 1)} min` (`utilization={proj.get('utilization_ratio', 'N/A')}`) | **Kernel Code Size**: `{csz.get('total_kb', 'N/A')} KB / 1024 KB` (`ok={csz.get('ok', 'N/A')}`) | `high_traps={len((rb.get('static_scan') or {}).get('high_traps', []))}`"
             )
         lines.append("")
 

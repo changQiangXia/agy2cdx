@@ -158,7 +158,7 @@
   <text x="614" y="471" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">param_sweep.py</tspan>：粗扫 → Nested → 平台期 → LOO 消融</text>
   <text x="614" y="496" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">evaluate.py</tspan>：Bootstrap + 不劣化折/切片 + 微创外科胜率</text>
   <text x="614" y="521" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">lb_ruler.py</tspan>：线上探针 LOPO 校准紧致标尺（双标尺一致）</text>
-  <text x="614" y="546" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">runtime_budget &amp; graduation</tspan>：防超时 ≤70% + 7 门 + 锁箱</text>
+  <text x="614" y="546" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">runtime_budget &amp; graduation</tspan>：防超时 ≤70% · 代码 &lt;1MB · 7 门</text>
 
   <!-- Down Arrows into Bottom Guardrail & Approval Bar -->
   <line x1="286" y1="570" x2="286" y2="602" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
