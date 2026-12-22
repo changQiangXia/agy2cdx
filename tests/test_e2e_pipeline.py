@@ -701,6 +701,13 @@ def test_lockbox_overfit_and_honest_stop(tmp_root: pathlib.Path) -> None:
     assert g_out["graduation_status"] == "LOCKBOX_OVERFIT_REJECTED"
     assert g_out["circuit_breaker_status"] == "NO_VERIFIED_IMPROVEMENT_LOCKBOX_REJECTED"
 
+    # Verify Safe-Preservation Rollback ("改不好就原封不动明哲保身"):
+    # best_exp_id MUST automatically revert back to exp_000_anchor!
+    st_after = json.loads((comp_dir / "state" / "loop_state.json").read_text(encoding="utf-8"))
+    assert st_after["best_exp_id"] == "exp_000_anchor", f"Expected rollback to anchor, got {st_after}"
+    assert st_after["rolled_back_overfit_exp_id"] == "exp_001_overfit"
+    assert st_after["safe_preserved_exp_id"] == "exp_000_anchor"
+
     # submit_kaggle.sh MUST refuse to submit ungraduated candidate!
     r_sub = run([
         "bash", str(SCRIPTS_DIR / "submit_kaggle.sh"),
@@ -712,7 +719,7 @@ def test_lockbox_overfit_and_honest_stop(tmp_root: pathlib.Path) -> None:
     # Render honest stop report in plain Chinese -> unlocks Stop Hook cleanly
     r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
     assert r_rep.returncode == 0
-    assert "诚实停机" in r_rep.stdout and "10% 留存样本" in r_rep.stdout
+    assert "原封不动明哲保身" in r_rep.stdout and "已自动撤回" in r_rep.stdout
 
     stop = [sys.executable, str(HOOKS_DIR / "stop_graduation_gate.py")]
     r_st = run(stop, stdin_text=json.dumps({

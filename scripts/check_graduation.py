@@ -345,6 +345,14 @@ def main() -> int:
                     lb_info["opened_now"] = lb_res
                     if not lb_passed:
                         lb_info["error"] = "LOCKBOX_OVERFIT_REJECTED"
+                        # Safe-Preservation Rollback ("改不好就原封不动明哲保身"):
+                        # Never leave a Lockbox-rejected overfit candidate as best_exp_id!
+                        state["rolled_back_overfit_exp_id"] = best_id
+                        state["safe_preserved_exp_id"] = anchor_id
+                        state["best_exp_id"] = anchor_id
+                        state["best_cv"] = state.get("anchor_cv")
+                        state["best_oof_path"] = state.get("anchor_oof_path")
+                        state["best_test_path"] = state.get("anchor_test_path")
         else:
             lb_ok = False
             lb_info["note"] = "Pass --open-lockbox once checks 1-5 are green to perform single-use Lockbox verification."
@@ -389,6 +397,8 @@ def main() -> int:
             breaker_reason = "NO_VERIFIED_IMPROVEMENT_SATURATED"
 
         state["circuit_breaker_status"] = breaker_reason
+        if breaker_reason != "NONE":
+            state["safe_preserved_exp_id"] = state.get("best_exp_id") or anchor_id
 
     state["report_rendered_for_latest_state"] = False
     cio.save_json(state_path, state)

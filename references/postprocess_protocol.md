@@ -38,7 +38,10 @@ When combining multiple `TIER_A` backbones cached in `backbones/`:
 ## 5. High-Anchor Delicate Regime, Non-Degradation & Minimally Invasive Surgery
 Near the leaderboard frontier, **diminishing marginal returns (边缘效应)** dominate: modifying too many pieces of an already-strong notebook destroys its delicate error-cancellation equilibrium and causes painful LB drops, while tiny, ultra-certain, reproducible micro-gains (`+0.0001`–`+0.001`) compound safely into medals.
 
-1. **0-Edit Reproduction Lock**: Always reproduce the unmodified strong public notebook locally FIRST (`corr > 0.9999` / verified anchor CV) and lock it in `backbones/` before making a single line edit.
+1. **0-Edit Reproduction Lock & Safe-Preservation Default ("改不好就原封不动明哲保身")**:
+   - Always reproduce the unmodified strong public notebook locally FIRST (`corr > 0.9999` / verified anchor CV) and lock it in `backbones/` before touching a single line.
+   - **Refine existing proven logic before inventing new wheels**: make existing mechanisms cleaner, smoother, and better calibrated rather than tearing them out to build complex replacements.
+   - **Default to keeping the original intact**: every refinement is guilty until proven innocent. If a refinement fails ANY statistical, non-degradation, surgical, or Lockbox check, discard it immediately and roll back cleanly to the uncorrupted safe baseline (even if Lockbox rejects it at the very end, `check_graduation.py` automatically restores `best_exp_id` back to the untouched anchor!).
 2. **Qualitative Scope & Anti-Silent-Refactor Guard (`scripts/diff_budget_guard.py`)**:
    - **Qualitative restraint, NEVER rigid line counting**: Clean, well-structured single-variable code is never rejected merely for having more lines or helper functions. Instead, keep every edit conceptually atomic, focused on ONE clear intent, and avoid "cleanup refactors" of unrelated code in a strong notebook.
    - **Hard-block objective silent scope creep (`SILENT_SCOPE_CREEP`)**: Forbids secretly altering random seeds, fold splits, model hyperparameters, or `.fit()`/`.train()` calls inside a `postprocess` / `surgical_override` step; broad or scattered edits trigger a gentle qualitative advisory for Codex Red-Team Audit rather than a bureaucratic line-count block.

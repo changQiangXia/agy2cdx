@@ -131,7 +131,7 @@ def main() -> int:
         banner = "✅ 已通过全部核验，可以提交（尚未提交，等你确认）"
     elif breaker != "NONE":
         breaker_desc = BREAKER_CN.get(breaker, breaker)
-        banner = f"🛑 诚实停机（未提交）：{breaker_desc}"
+        banner = f"🛡️ 诚实停机 · 原封不动明哲保身（未提交）：{breaker_desc}"
     else:
         banner = f"⏳ 自动迭代进行中（当前阶段：{state.get('phase', '未知')}）"
 
@@ -165,6 +165,14 @@ def main() -> int:
 
     audit_cn = "✅ 通过（0 个高危问题）" if state.get("final_audit_passed") else "未完成或未通过"
     lines.append(f"- **提交前独立代码挑错复审**：{audit_cn}")
+    if state.get("rolled_back_overfit_exp_id"):
+        lines.append(
+            f"- **防弄巧成拙自动回退**：已自动撤回未过留存样本终审的方案 `{state.get('rolled_back_overfit_exp_id')}`，完好退回原底座 `{state.get('safe_preserved_exp_id') or state.get('anchor_exp_id')}`"
+        )
+    elif breaker != "NONE":
+        lines.append(
+            f"- **防弄巧成拙保障**：所有未通过核验的尝试均已丢弃，完整保留安全底座 `{state.get('safe_preserved_exp_id') or state.get('anchor_exp_id')}` 原貌"
+        )
     if missing_cn:
         lines.append(f"- **尚未满足的放行条件**：{'；'.join(missing_cn)}")
     else:
