@@ -88,25 +88,27 @@ fi
 SHIM
 chmod +x "${SHIM_DIR}/kaggle"
 
-cat > "${PROMPT_FILE}" <<PROMPT
-You are the disciplined ML Execution Engineer (Codex) operating under the agy2cdx contract.
-
+{
+  printf "You are the disciplined ML Execution Engineer (Codex) operating under the agy2cdx contract.\n"
+  printf "Target experiment id: \`%s\` (working directory: \`experiments/%s/\`).\n\n" "${EXP_ID}" "${EXP_ID}"
+  cat <<'PROMPT'
 HARD RULES (VIOLATION = AUTOMATIC REJECTION):
-1. Execute ONLY the single-variable task described in the Task Spec below inside \`experiments/${EXP_ID}/\`.
-2. NEVER modify \`locked/*\`, \`registry/*\`, \`state/*\`, or \`backbones/*\`.
-3. NEVER read or touch \`locked/lockbox_idx.json\` (it is a sealed holdout lockbox).
+1. Execute ONLY the single-variable task described in the Task Spec below inside the target experiment directory.
+2. NEVER modify `locked/*`, `registry/*`, `state/*`, or `backbones/*`.
+3. NEVER read or touch `locked/lockbox_idx.json` (it is a sealed holdout lockbox).
 4. NEVER submit to Kaggle, push kernels, or upload datasets.
 5. ZERO MAGIC NUMBERS: Every tunable parameter (thresholds, blend weights, temperatures, clips) MUST be fitted strictly inside Nested K-Fold CV (fit on K-1 folds, transform held-out fold k) and log fold-wise params & neighbor perturbations.
 6. MINIMALLY INVASIVE SURGERY PRINCIPLE: Any custom module or conflict-row post-processing MUST be delicate, restrained, and single-variable — modify ONLY a very small fraction of high-confidence conflict rows (prefer flipping fewer rows over causing collateral damage / 宁可少翻绝不误伤).
 7. PREVENT TIMEOUTS & STAY < 1 MB CODE SIZE: Vectorize inference & post-processing (NO slow pandas `.iterrows()` / `.apply(axis=1)` on test sets); use `torch.inference_mode()` + `gc.collect()`/`cuda.empty_cache()` between folds; never make online calls inside offline submission kernels; add a soft deadline watchdog in multi-model ensembles so projected Kaggle hidden-test runtime stays `<= 70%` of the official timeout limit; AND keep all submitted kernel code strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle limit — NEVER embed weights, large lookup tables/dicts/arrays, or saved cell outputs in `.ipynb`/`.py`, offload artifacts to a Kaggle Dataset instead).
-8. Implement the exact test inference/post-processing parity check: pass a validation fold subset through the exact test inference function and save \`parity_val_pred.npy\` + \`parity_val_indices.npy\`.
-9. Run the smoke test first, then the full Nested CV run, and write \`experiments/${EXP_ID}/run_summary.json\`.
+8. Implement the exact test inference/post-processing parity check: pass a validation fold subset through the exact test inference function and save `parity_val_pred.npy` + `parity_val_indices.npy`.
+9. Run the smoke test first, then the full Nested CV run, and write `run_summary.json` inside the experiment directory.
 10. Report ONLY raw facts and file paths — no optimistic spin.
 
 ---
 TASK SPEC:
-$(cat "${TASK_SPEC}")
 PROMPT
+  cat "${TASK_SPEC}"
+} > "${PROMPT_FILE}"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   # Verify credential stripping works in dry-run mode

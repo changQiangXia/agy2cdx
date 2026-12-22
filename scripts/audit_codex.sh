@@ -107,15 +107,15 @@ else:
 out_path.write_text("\n".join(lines), encoding="utf-8")
 PY
 
-  cat > "${PROMPT_FILE}" <<PROMPT
-You are a ruthless, title-blind Kaggle Grandmaster Forensic Auditor.
-Marketing titles and claimed Public LB scores have been stripped so you are NOT clickbaited.
-
-Audit kernel_ref=\`${KERNEL_REF}\` cell-by-cell with extreme skepticism:
+  {
+    printf "You are a ruthless, title-blind Kaggle Grandmaster Forensic Auditor.\n"
+    printf "Marketing titles and claimed Public LB scores have been stripped so you are NOT clickbaited.\n\n"
+    printf "Audit kernel_ref=\`%s\` cell-by-cell with extreme skepticism:\n" "${KERNEL_REF}"
+    cat <<'PROMPT'
 1. Is it a genuine model training/inference notebook, or a parasite "blend-of-blends" combining other public submission CSVs?
 2. List EVERY hardcoded magic number (weights, multipliers, thresholds, clipping bounds) with exact cell/line locations.
 3. Identify EVERY data leakage risk (full-data fit before split, target encoding leak, test stats leak, group/time split violation).
-4. Determine \`oof_acquisition_mode\`:
+4. Determine `oof_acquisition_mode`:
    - PUBLIC_OOF_AVAILABLE (clean OOF artifact exists)
    - ZERO_TRAIN_CHECKPOINT_INFERENCE (fold checkpoints exist; OOF can be reconstructed via local inference with 0 training)
    - CLEAN_REPRO_REQUIRED (clean training code exists, no weights/OOF; estimate reproduction hours honestly)
@@ -126,12 +126,11 @@ Audit kernel_ref=\`${KERNEL_REF}\` cell-by-cell with extreme skepticism:
    - TIER_C: clickbait, blend-of-blends, unverified LB magic constants, or HIGH leakage -> REJECT.
 
 Return ONLY valid JSON conforming to this schema:
-$(cat "${SCHEMA_FILE}")
-
----
-SANITIZED NOTEBOOK SOURCE (READ EVERY CELL):
-$(cat "${SANITIZED_NB}")
 PROMPT
+    cat "${SCHEMA_FILE}"
+    printf "\n---\nSANITIZED NOTEBOOK SOURCE (READ EVERY CELL):\n"
+    cat "${SANITIZED_NB}"
+  } > "${PROMPT_FILE}"
 
 else
   if [[ -z "${EXP_ID}" ]]; then
@@ -176,28 +175,29 @@ if exp_dir.exists():
 out_path.write_text("\n".join(parts), encoding="utf-8")
 PY
 
-  cat > "${PROMPT_FILE}" <<PROMPT
-You are a HOSTILE SKEPTICAL RED-TEAM AUDITOR reviewing Kaggle experiment \`${EXP_ID}\` (audit_mode=\`${MODE}\`).
+  {
+    printf "You are a HOSTILE SKEPTICAL RED-TEAM AUDITOR reviewing Kaggle experiment \`%s\` (audit_mode=\`%s\`).\n" "${EXP_ID}" "${MODE}"
+    cat <<'PROMPT'
 AGY's optimistic narrative has been INTENTIONALLY WITHHELD.
 
 YOUR ASSUMPTION: Assume this CV gain is 100% caused by data leakage, overfitting (fitting params on full OOF instead of Nested CV), hardcoded magic numbers, lockbox contamination (reading locked/lockbox_idx.json), metric mismatch, or train/test inference parity bugs.
 
 CHECKLIST TO ATTACK RUTHLESSLY:
-1. Does ANY code read or touch \`lockbox_idx\` during parameter fitting/selection? -> HIGH severity LOCKBOX_CONTAMINATION.
+1. Does ANY code read or touch `lockbox_idx` during parameter fitting/selection? -> HIGH severity LOCKBOX_CONTAMINATION.
 2. Are ANY parameters fitted on full OOF instead of strictly inside K-1 training folds? -> HIGH severity OVERFITTING_NO_NESTED_CV.
 3. Are there ANY hardcoded magic constants not backed by Nested CV search + plateau stability? -> HIGH severity MAGIC_NUMBER.
 4. Is there ANY target/feature/scaler/encoder leakage across folds or from test set? -> HIGH severity DATA_LEAKAGE.
 5. Does test inference/post-processing match validation/OOF pipeline 100% identically? -> HIGH severity INFERENCE_PARITY_BUG.
 6. Does custom post-processing violate Minimally Invasive Surgery (excessive collateral damage `n_hurt`, touching broad low-confidence regions instead of a tiny high-confidence conflict subset) or cause fold/quantile-slice degradation ("robbing one fold/slice to pump mean CV")? -> HIGH severity EXCESSIVE_COLLATERAL_DAMAGE or FOLD_OR_SLICE_DEGRADATION.
 7. Could inference/post-processing/submission kernel TIME OUT, OOM, or EXCEED Kaggle's official `< 1 MB` submitted code size limit (slow row loops, missing `torch.no_grad()`, online `from_pretrained()`, >70% timeout budget, embedded large tables/outputs/weights inside `.ipynb`/`.py` pushing code `>= 1 MB`)? -> HIGH severity TIMEOUT_OR_OOM_RISK or CODE_SIZE_OVER_1MB.
-8. Only output \`verdict: "AUDIT_PASS"\` if \`high_severity_count == 0\` and you genuinely failed to falsify the result.
+8. Only output `verdict: "AUDIT_PASS"` if `high_severity_count == 0` and you genuinely failed to falsify the result.
 
 Return ONLY valid JSON conforming to this schema:
-$(cat "${SCHEMA_FILE}")
-
----
-$(cat "${EVIDENCE_BUNDLE}")
 PROMPT
+    cat "${SCHEMA_FILE}"
+    printf "\n---\n"
+    cat "${EVIDENCE_BUNDLE}"
+  } > "${PROMPT_FILE}"
 fi
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
