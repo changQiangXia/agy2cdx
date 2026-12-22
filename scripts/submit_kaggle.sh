@@ -97,6 +97,12 @@ if not force_flag:
         if not ch.get("passed", False):
             print(f"ERROR: Submission blocked — kernel_chaos_test.py FAILED ({ch.get('errors')}).", file=sys.stderr)
             sys.exit(2)
+    ab_path = comp_dir / "experiments" / exp_id / "fixed_seed_ab_report.json"
+    if ab_path.exists():
+        ab = json.loads(ab_path.read_text(encoding="utf-8"))
+        if not ab.get("passed", False):
+            print(f"ERROR: Submission blocked — local full-pipeline fixed-seed A/B FAILED ({ab.get('failures')}).", file=sys.stderr)
+            sys.exit(2)
 
 print(json.dumps({
     "slug": cfg["competition_slug"],

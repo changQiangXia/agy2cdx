@@ -46,6 +46,7 @@ def main() -> int:
     parser.add_argument("--final-audit-json", default="")
     parser.add_argument("--runtime-report-json", default="", help="Optional path to runtime_budget_report.json")
     parser.add_argument("--require-runtime-budget", action="store_true", help="Force runtime timeout gate even in classic_csv mode")
+    parser.add_argument("--require-fixed-seed-ab", action="store_true", help="Require full end-to-end fixed-seed A/B report (or honest unavailable skip) before graduation")
     parser.add_argument("--open-lockbox", action="store_true")
     parser.add_argument("--evaluate-breaker", action="store_true")
     parser.add_argument("--record-pivot", action="store_true")
@@ -421,6 +422,43 @@ def main() -> int:
     if not c7_ok:
         missing.append("runtime_budget_verified")
 
+    # Optional/Conditional Gate 9: Full End-to-End Fixed-Seed A/B Verification
+    # Enforced whenever configured/requested OR whenever a fixed_seed_ab_report.json exists for any finalist (never ignore a FAILED A/B!)
+    ab_cfg = cfg.get("fixed_seed_ab", {})
+    any_ab_exists = any((comp_dir / "experiments" / eid / "fixed_seed_ab_report.json").exists() for eid in target_exp_ids)
+    ab_required = bool(args.require_fixed_seed_ab or ab_cfg.get("enforce", False) or any_ab_exists)
+    ab_ok = True
+    ab_summary: Dict[str, Any] = {"required": ab_required}
+    if ab_required:
+        per_ab: Dict[str, Any] = {}
+        all_ab_ok = bool(target_exp_ids)
+        for eid in target_exp_ids:
+            ap = comp_dir / "experiments" / eid / "fixed_seed_ab_report.json"
+            if not ap.exists():
+                if args.require_fixed_seed_ab or ab_cfg.get("enforce", False):
+                    all_ab_ok = False
+                    per_ab[eid] = {"ok": False, "error": "MISSING_FIXED_SEED_AB_REPORT: run scripts/fixed_seed_ab.py"}
+                else:
+                    per_ab[eid] = {"ok": True, "status": "NOT_RUN"}
+                continue
+            ad = cio.load_json(ap)
+            a_ok = bool(ad.get("passed", False))
+            per_ab[eid] = {
+                "ok": a_ok,
+                "status": ad.get("status"),
+                "seed": ad.get("seed"),
+                "delta_b_vs_a": (ad.get("metrics") or {}).get("delta_b_vs_a"),
+                "skip_reason": ad.get("skip_reason"),
+                "failures": ad.get("failures", []),
+            }
+            if not a_ok:
+                all_ab_ok = False
+        ab_ok = all_ab_ok
+        ab_summary["per_finalist"] = per_ab
+        checks["fixed_seed_ab_verified"] = {"ok": ab_ok, "details": ab_summary}
+        if not ab_ok:
+            missing.append("fixed_seed_ab_verified")
+
     # Check 6: CV-LB alignment & Single-Use 10% Lockbox Verification
     cv_broken = bool(state.get("cv_broken", False))
     y_true, folds, _ = cio.load_folds(comp_dir, cfg)
@@ -443,10 +481,10 @@ def main() -> int:
             lb_ok = bool(state.get("lockbox_passed"))
             lb_info["cached_result"] = state.get("lockbox_result")
         elif args.open_lockbox:
-            # Guard: only open lockbox once checks 1-5, runtime budget, and arena (if enabled) are ALL green!
-            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok and c7_ok and arena_ok):
+            # Guard: only open lockbox once checks 1-5, runtime budget, arena, and fixed-seed A/B (if active) are ALL green!
+            if not (c1_ok and c2_ok and c3_ok and c4_ok and c5_ok and c7_ok and arena_ok and ab_ok):
                 lb_ok = False
-                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5, runtime_budget_verified, and arena_selection_passed (if enabled) must ALL pass before opening the 10% Lockbox."
+                lb_info["error"] = "REFUSED_EARLY_LOCKBOX_OPEN: Checks 1-5, runtime_budget_verified, arena_selection_passed, and fixed_seed_ab_verified (when active) must ALL pass before opening the 10% Lockbox."
             else:
                 opens_used = int(state.get("lockbox_opens_used", 0))
                 max_opens = int(lockbox.get("max_opens", val_cfg.get("lockbox_max_opens", 1)))

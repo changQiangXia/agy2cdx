@@ -28,7 +28,9 @@ description: >-
    - **Minimally Invasive Surgery (`--surgical-mode`)**: For conflict-row overrides / custom modules, enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]` — better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
 7. **Qualitative Online Probe Ruler (线上探针定性标尺)**: Once `>= 3` user-approved online submissions are logged in `registry/lb_anchors.jsonl`, use [lb_ruler.py](./scripts/lb_ruler.py) to summarize **qualitative** transfer patterns (NO brittle numeric `CV->LB` regression or overfit fold weights!): overall directional reliability grade (`高度一致`/`大体一致`/`存在分歧`), high-trust reference fold(s) (`watch_folds`) and optional domain slices (`watch_slices` when `slice_cols` is configured), whether the CV-LB gap is stable or widening, and which change types historically helped vs backfired online. `evaluate.py` blocks candidates that degrade high-trust `watch_folds` or `watch_slices`.
 8. **Zero-Timeout & `< 1 MB` Code-Size Submission Discipline (防超时 + 提交代码 `< 1 MB` 铁律)**: Every submitted model/notebook MUST pass [runtime_budget_check.py](./scripts/runtime_budget_check.py) — conservative hidden-test projected runtime `<= 70%` of Kaggle's official timeout limit, **submitted kernel code strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle rule — never inline large tables/weights/outputs; offload artifacts to a Kaggle Dataset and strip notebook outputs)**, zero offline network traps, vectorized post-processing, and soft time-budget fallback in multi-model ensembles.
-9. **`3x -> x` Arena Tournament Discipline (擂台赛铁律)**: Whenever the user asks to incubate `x` submission candidates (e.g., `x=1` → at least `3` challengers; `x=2` → at least `6` challengers), initialize with `--target-candidates x` and NEVER stop after 1 lucky tweak! First incubate at least **`3 * x`** distinct, verified challenger contenders (`verify_exp.py == PASS`, no duplicate clones) across diverse hypotheses, then run [arena_select.py](./scripts/arena_select.py) for order-independent Anchor qualification + round-robin paired-bootstrap head-to-head matchups on Search OOF (keeping the 10% Lockbox 100% sealed!) to select the top `x` winners (with diversity awareness when `x >= 2`, and strictly "宁缺毋滥" — never pad slots with failing junk).
+9. **`3x -> x` Arena Tournament & Pre-Commit Full-Pipeline Fixed-Seed A/B (擂台赛 + 提交前全链路固定种子 A/B)**:
+   - Whenever the user asks to incubate `x` submission candidates (e.g., `x=1` → at least `3` challengers; `x=2` → at least `6` challengers), initialize with `--target-candidates x` and NEVER stop after 1 lucky tweak! Incubate at least **`3 * x`** distinct, verified challengers (`verify_exp.py == PASS`, anti-clone), then run [arena_select.py](./scripts/arena_select.py) on Search OOF (10% Lockbox stays sealed!) to select the top `x` winners.
+   - **Full-Pipeline Fixed-Seed A/B Before Commit (有条件时必跑)**: Whenever local/Colab compute permits, BEFORE finalizing candidates to commit, run [fixed_seed_ab.py](./scripts/fixed_seed_ab.py) executing Baseline A and Candidate B end-to-end through the **entire pipeline under the exact same locked random seed (`--seed 42`)** (verifying Search OOF gain, non-degradation, and E2E-vs-modular parity). Any candidate that fails full-pipeline fixed-seed A/B is automatically eliminated from the arena and blocked from graduation/commit. If hardware genuinely cannot re-run full training locally, run `--skip-unavailable --skip-reason "..."` so the skip reason is shown transparently in the Chinese report (never silently faked).
 10. **Honest Autonomous Loop**: Keep iterating until ALL Graduation Gates pass OR an honest budget/saturation circuit breaker fires (`NO_VERIFIED_IMPROVEMENT` / `CV_BROKEN`). Never stop early to boast; never fake a gain.
 
 ---
@@ -132,9 +134,17 @@ Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target
      - If a clear diversity gap remains and budget allows, at most **1 targeted lightweight supplement** (≤ 2h, tracked via `check_graduation.py --record-supplement`).
      - Mark pivot via `python3 scripts/check_graduation.py --comp-dir <comp_dir> --record-pivot`.
 
-### Phase 4 — `3x -> x` Arena Finals, LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
-0. **Arena Tournament Selection (Mandatory when `--target-candidates x` / `arena.enabled == true`)**:
-   - Once at least `3 * x` distinct verified contenders have been incubated, run the round-robin arena on Search OOF (Lockbox stays 100% sealed!):
+### Phase 4 — Pre-Commit Fixed-Seed A/B, `3x -> x` Arena Finals, LOO Ablation, Red-Team Audit, Single-Use Lockbox & User Approval
+0. **Local Full-Pipeline Fixed-Seed A/B & `3x -> x` Arena Selection (Before Selecting Commit Candidates)**:
+   - Whenever local/Colab compute permits, run full end-to-end fixed-seed A/B (`--seed 42`) on the shortlist candidates BEFORE finalizing commit selection (verifies the complete raw-to-submission pipeline beats Baseline A under identical RNG state and matches modular OOF/Test):
+     ```bash
+     python3 scripts/fixed_seed_ab.py --comp-dir <comp_dir> --exp-id <exp_id> --seed 42 \
+       --cmd-a "<baseline_e2e_cmd>" --a-oof <a_oof> --a-test <a_test> \
+       --cmd-b "<cand_e2e_cmd>" --b-oof <b_oof> --b-test <b_test> \
+       --expected-b-oof <experiments/exp_id/oof_pred.npy> --expected-b-test <experiments/exp_id/test_pred.npy>
+     ```
+     *(If compute truly cannot rerun full training end-to-end, log honestly via `--skip-unavailable --skip-reason "..."` — never silently pretend it passed!)*
+   - Once at least `3 * x` distinct verified contenders have been incubated (when `--target-candidates x` / `arena.enabled == true`), run the round-robin arena on Search OOF (automatically eliminates any candidate with a FAILED `fixed_seed_ab_report.json`; Lockbox stays 100% sealed!):
      ```bash
      python3 scripts/arena_select.py --comp-dir <comp_dir> --target-x <x>
      ```

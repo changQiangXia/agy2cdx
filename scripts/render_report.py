@@ -41,6 +41,7 @@ MISSING_CHECK_CN = {
     "lockbox_and_cv_lb_aligned": "尚未通过 10% 留存样本终审，或存在本地与线上方向背离",
     "runtime_budget_verified": "尚未通过防超时、代码体积 <1MB 或乱序/缺失值压测",
     "arena_selection_passed": "尚未完成至少 3x 选 x 的擂台赛淘汰与择优",
+    "fixed_seed_ab_verified": "尚未通过本地完整端到端固定种子 A/B 验收",
 }
 
 BREAKER_CN = {
@@ -94,6 +95,10 @@ def translate_reason(raw: str) -> str:
         return "未通过独立代码挑错复审"
     if "PENDING_REDTEAM_AUDIT" in s:
         return "涨幅偏大或改动核心流程，尚未完成独立挑错复审"
+    if "FIXED_SEED_AB_FAILED" in s:
+        return "本地完整端到端固定种子 A/B 验收未通过"
+    if "E2E_OOF_PARITY_DRIFT" in s or "E2E_TEST_PARITY_DRIFT" in s:
+        return "完整端到端全链路结果与单独实验不一致（疑似集成/随机流漂移）"
     if "DUPLICATE_CLONE" in s:
         return "与已有候选预测完全相同（无效重复凑数）"
     if "plateau_failed" in s:
@@ -302,6 +307,26 @@ def main() -> int:
             lines.append(
                 f"- **提交包断网乱序/缺失值压测**：{'✅ 通过' if ch.get('passed') else '❌ 失败'}（打包前后预测误差 `{pp.get('max_abs_diff', '-')}`，峰值内存 `{mem.get('peak_rss_mb', '-')} MB`）"
             )
+
+        best_ab_p = comp_dir / "experiments" / best_id / "fixed_seed_ab_report.json"
+        if best_ab_p.exists():
+            ab = cio.load_json(best_ab_p)
+            if ab.get("skipped"):
+                lines.append(
+                    f"- **本地完整端到端固定种子 A/B**：⚠️ 条件受限未运行（原因：{ab.get('skip_reason')}）"
+                )
+            else:
+                abm = ab.get("metrics") or {}
+                abp = ab.get("parity_vs_modular") or {}
+                ex = ab.get("execution") or {}
+                t_a = (ex.get("run_a") or {}).get("elapsed_sec")
+                t_b = (ex.get("run_b") or {}).get("elapsed_sec")
+                t_str = f"，端到端耗时 A=`{t_a}s` / B=`{t_b}s`" if (t_a is not None and t_b is not None) else ""
+                p_str = f"，与模块化结果最大误差 `{abp.get('oof_max_abs_diff')}`" if abp.get("checked") else ""
+                ab_ok_cn = "✅ 通过" if ab.get("passed") else f"❌ 未通过（{'；'.join(translate_reason(x) for x in (ab.get('failures') or []))}）"
+                lines.append(
+                    f"- **本地完整端到端固定种子 A/B**（种子 `{ab.get('seed')}`）：{ab_ok_cn}｜端到端 A `{fmt(abm.get('score_a'))}` → B `{fmt(abm.get('score_b'))}`（净提升 `{fmt_signed(abm.get('delta_b_vs_a'))}`，赢折 `{abm.get('fold_wins')}/{abm.get('n_folds')}`{p_str}{t_str}）"
+                )
 
         kdir = comp_dir / cfg.get("code_competition", {}).get("kernel_dir", "submission_kernel")
         if (kdir / "artifact_manifest.json").exists():

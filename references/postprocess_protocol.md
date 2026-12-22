@@ -95,3 +95,12 @@ When incubating `x` submission candidates (configured via `init_competition.sh -
 2. **Order-Independent Qualification vs Anchor**: Every contender is evaluated freshly against `anchor_oof` on Search OOF (with Bonferroni `--looks` adjusted for pool size), so a strong #2 candidate from another strategy family is never disqualified merely because #1 ran earlier!
 3. **Round-Robin Paired-Bootstrap Finals**: Qualified contenders fight pairwise head-to-head on Search OOF (Lockbox stays 100% sealed!). Slot #1 is always the strongest Arena Champion; for Slots `#2..#x`, when two candidates are statistically tied within head-to-head noise (`win_prob ∈ [0.25, 0.75]`), preference goes to the more diverse strategy (`action_tag`) / lower prediction correlation so your final `x` submissions aren't redundant clones.
 4. **Honest Shortfall**: If fewer than `x` contenders pass all hard gates, `arena_select.py` returns `INSUFFICIENT_QUALIFIED` and never pads slots with broken or overfit candidates.
+
+## 10. Pre-Commit Full-Pipeline Fixed-Seed A/B (`scripts/fixed_seed_ab.py`)
+Whenever compute permits, BEFORE finalizing candidates to commit on Kaggle:
+1. Run BOTH Baseline A and Candidate B end-to-end through their full pipeline under the **exact same locked seed** (`--seed 42`, exporting `PYTHONHASHSEED`, `AGY2CDX_FIXED_SEED`, `CUBLAS_WORKSPACE_CONFIG=:4096:8`, `TOKENIZERS_PARALLELISM=false`).
+2. Verify on Search OOF ONLY (Lockbox stays 100% sealed!):
+   - End-to-End B beats End-to-End A significantly (Paired Bootstrap CI > 0, fold majority, zero worst-fold/slice/domain-slice/watch-fold degradation).
+   - End-to-End B matches modular `oof_pred.npy` / `test_pred.npy` within `--parity-atol` (catches hidden RNG/packaging/integration drift!).
+   - Runtime ratio `elapsed_b / elapsed_a` stays reasonable.
+3. Any candidate failing fixed-seed A/B is automatically eliminated in `arena_select.py` and hard-blocked in `check_graduation.py` and `submit_kaggle.sh`. If compute genuinely does not allow a full local rerun, record an explicit honest skip via `--skip-unavailable --skip-reason "..."` so the Chinese approval report discloses it clearly.

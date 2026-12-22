@@ -280,6 +280,13 @@ def main() -> int:
             reasons.append("REJECT_AUDIT_FAIL")
         elif ev.get("verdict") in ("SUSPICIOUS_AUDIT_REQUIRED", "AUDIT_REQUIRED"):
             reasons.append("PENDING_REDTEAM_AUDIT")
+        ab_p = comp_dir / "experiments" / eid / "fixed_seed_ab_report.json"
+        ab_status = "NOT_RUN"
+        if ab_p.exists():
+            ab_d = cio.load_json(ab_p)
+            ab_status = str(ab_d.get("status") or "UNKNOWN")
+            if not ab_d.get("passed", False):
+                reasons.append(f"FIXED_SEED_AB_FAILED ({'; '.join(ab_d.get('failures') or ['FAIL'])})")
         diff_scope = (ev.get("delicate_regime") or {}).get("diff_scope") or {}
         if diff_scope.get("present") and diff_scope.get("passed") is False:
             reasons.append("SILENT_SCOPE_CREEP")
@@ -366,6 +373,7 @@ def main() -> int:
             "worst_fold_delta_vs_anchor": round(worst_fold_delta, 6),
             "bootstrap_vs_anchor": boot,
             "corr_with_anchor": round(pearson_corr(oof_s, anchor_oof_s), 6),
+            "fixed_seed_ab_status": ab_status,
             "qualified": len(reasons) == 0,
             "elimination_reasons": reasons,
             "_oof_s": oof_s,

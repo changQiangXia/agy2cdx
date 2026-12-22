@@ -95,6 +95,12 @@
     "tie_win_rate_band": [0.25, 0.75],
     "min_distinct_oof_diff": 1e-10
   },
+  "fixed_seed_ab": {
+    "enforce": false,
+    "seed": 42,
+    "parity_atol": 1e-4,
+    "max_runtime_ratio_vs_a": 2.0
+  },
   "runtime_budget": {
     "kaggle_timeout_limit_sec": 32400,
     "safety_margin_ratio": 0.70,

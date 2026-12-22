@@ -2171,6 +2171,162 @@ def test_overnight_submission_lease_and_anti_bypass(tmp_root: pathlib.Path) -> N
     print("  -> PASS")
 
 
+def test_full_pipeline_fixed_seed_ab(tmp_root: pathlib.Path) -> None:
+    print("[TEST 22] Full-Pipeline Fixed-Seed A/B Verification (Live E2E Run, Parity Drift Block & Honest Skip)...")
+    comp_dir = tmp_root / "fixed_ab_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "fixed-ab-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(2026)
+    n = 1500
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i])])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(200):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    # Save shared raw inputs so live E2E commands deterministically reproduce from AGY2CDX_FIXED_SEED
+    noise = rng.normal(0.0, 1.0, size=n)
+    test_base = rng.normal(10.0, 2.0, size=200)
+    np.save(comp_dir / "data" / "y_true.npy", y_true)
+    np.save(comp_dir / "data" / "noise.npy", noise)
+    np.save(comp_dir / "data" / "test_base.npy", test_base)
+
+    # Register anchor + candidate exp_001_good + exp_002_drift via gate_exp
+    p_idx = np.arange(50, dtype=np.int64)
+    for eid, scale, is_anc in (
+        ("exp_000_anchor", 1.000, True),
+        ("exp_001_good", 0.988, False),
+        ("exp_002_drift", 0.990, False),
+    ):
+        ed = comp_dir / "experiments" / eid
+        ed.mkdir(parents=True, exist_ok=True)
+        oof = y_true + scale * noise
+        np.save(ed / "oof_pred.npy", oof)
+        np.save(ed / "test_pred.npy", test_base)
+        np.save(ed / "parity_val_indices.npy", p_idx)
+        np.save(ed / "parity_val_pred.npy", oof[p_idx])
+        cmd = [
+            sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", eid,
+            "--oof", str(ed / "oof_pred.npy"), "--test", str(ed / "test_pred.npy"),
+            "--action-tag", "postprocess", "--hypothesis", eid,
+        ]
+        if is_anc:
+            cmd.append("--is-anchor")
+        else:
+            cmd += ["--parity-pred", str(ed / "parity_val_pred.npy"), "--parity-idx", str(ed / "parity_val_indices.npy")]
+        assert run(cmd).returncode == 0
+
+    # Write a real E2E runner script that reads AGY2CDX_FIXED_SEED & PYTHONHASHSEED
+    e2e_runner = comp_dir / "run_e2e.py"
+    e2e_runner.write_text(
+        "import os, pathlib, sys, numpy as np\n"
+        "scale = float(sys.argv[1]); out_oof = sys.argv[2]; out_test = sys.argv[3]\n"
+        "seed = int(os.environ['AGY2CDX_FIXED_SEED'])\n"
+        "assert os.environ['PYTHONHASHSEED'] == str(seed)\n"
+        "d = pathlib.Path('data')\n"
+        "y = np.load(d / 'y_true.npy'); ns = np.load(d / 'noise.npy'); tb = np.load(d / 'test_base.npy')\n"
+        "np.save(out_oof, y + scale * ns)\n"
+        "np.save(out_test, tb)\n",
+        encoding="utf-8",
+    )
+
+    ab_dir = comp_dir / "experiments" / "exp_001_good" / "ab"
+    ab_dir.mkdir(parents=True, exist_ok=True)
+    # 1. Live fixed-seed E2E A/B PASS (matches modular exp_001_good & beats A cleanly across 5/5 folds)
+    r_pass = run([
+        sys.executable, str(SCRIPTS_DIR / "fixed_seed_ab.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_good", "--seed", "42",
+        "--cmd-a", f"{sys.executable} run_e2e.py 1.000 {ab_dir / 'a_oof.npy'} {ab_dir / 'a_test.npy'}",
+        "--a-oof", str(ab_dir / "a_oof.npy"), "--a-test", str(ab_dir / "a_test.npy"),
+        "--cmd-b", f"{sys.executable} run_e2e.py 0.988 {ab_dir / 'b_oof.npy'} {ab_dir / 'b_test.npy'}",
+        "--b-oof", str(ab_dir / "b_oof.npy"), "--b-test", str(ab_dir / "b_test.npy"),
+        "--expected-b-oof", str(comp_dir / "experiments" / "exp_001_good" / "oof_pred.npy"),
+        "--expected-b-test", str(comp_dir / "experiments" / "exp_001_good" / "test_pred.npy"),
+    ])
+    assert r_pass.returncode == 0, f"Fixed-seed E2E A/B should pass: {r_pass.stdout}\n{r_pass.stderr}"
+    ab_ok = json.loads(r_pass.stdout)
+    assert ab_ok["status"] == "PASS" and ab_ok["passed"] is True
+    assert ab_ok["parity_vs_modular"]["ok"] is True and ab_ok["metrics"]["fold_wins"] == 5
+
+    # Render plain-Chinese report -> must display fixed-seed A/B result!
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0 and "本地完整端到端固定种子 A/B" in r_rep.stdout and "种子 `42`" in r_rep.stdout
+
+    # 2. Live E2E parity drift (E2E B outputs scale=0.995 while modular expected scale=0.990) -> MUST FAIL & block graduation!
+    ab2_dir = comp_dir / "experiments" / "exp_002_drift" / "ab"
+    ab2_dir.mkdir(parents=True, exist_ok=True)
+    r_drift = run([
+        sys.executable, str(SCRIPTS_DIR / "fixed_seed_ab.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_drift", "--seed", "42",
+        "--cmd-a", f"{sys.executable} run_e2e.py 1.000 {ab2_dir / 'a_oof.npy'} {ab2_dir / 'a_test.npy'}",
+        "--a-oof", str(ab2_dir / "a_oof.npy"), "--a-test", str(ab2_dir / "a_test.npy"),
+        "--cmd-b", f"{sys.executable} run_e2e.py 0.995 {ab2_dir / 'b_oof.npy'} {ab2_dir / 'b_test.npy'}",
+        "--b-oof", str(ab2_dir / "b_oof.npy"), "--b-test", str(ab2_dir / "b_test.npy"),
+        "--expected-b-oof", str(comp_dir / "experiments" / "exp_002_drift" / "oof_pred.npy"),
+    ])
+    assert r_drift.returncode != 0
+    ab_dr = json.loads(r_drift.stdout)
+    assert ab_dr["status"] == "FAIL" and any("E2E_OOF_PARITY_DRIFT" in f for f in ab_dr["failures"])
+
+    # Verify arena_select.py automatically eliminates exp_002_drift due to FIXED_SEED_AB_FAILED!
+    r_ar = run([sys.executable, str(SCRIPTS_DIR / "arena_select.py"), "--comp-dir", str(comp_dir), "--target-x", "1", "--min-pool-mult", "2"])
+    assert r_ar.returncode == 0, r_ar.stdout
+    ar_out = json.loads(r_ar.stdout)
+    assert ar_out["selected_exp_ids"] == ["exp_001_good"]
+    assert any(e["exp_id"] == "exp_002_drift" and any("FIXED_SEED_AB_FAILED" in r for r in e["elimination_reasons"]) for e in ar_out["eliminated_contenders"])
+
+    # 3. Verify check_graduation.py blocks if best finalist has a FAILED fixed_seed_ab_report.json
+    (comp_dir / "experiments" / "exp_001_good" / "final_audit.json").write_text(json.dumps({
+        "exp_id": "exp_001_good", "audit_mode": "final_graduation", "verdict": "AUDIT_PASS",
+        "high_severity_count": 0, "medium_severity_count": 0, "findings": [],
+        "falsification_tests_proposed_or_run": ["ok"], "summary": "ok",
+    }), encoding="utf-8")
+    # Overwrite with a failed fixed_seed_ab_report (B worse than A: 1.02 vs 1.00)
+    r_fail_b = run([
+        sys.executable, str(SCRIPTS_DIR / "fixed_seed_ab.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_good", "--seed", "42",
+        "--cmd-a", f"{sys.executable} run_e2e.py 1.000 {ab_dir / 'a_oof.npy'} {ab_dir / 'a_test.npy'}",
+        "--a-oof", str(ab_dir / "a_oof.npy"),
+        "--cmd-b", f"{sys.executable} run_e2e.py 1.020 {ab_dir / 'b_oof.npy'} {ab_dir / 'b_test.npy'}",
+        "--b-oof", str(ab_dir / "b_oof.npy"),
+    ])
+    assert r_fail_b.returncode != 0
+    r_grad_blk = run([sys.executable, str(SCRIPTS_DIR / "check_graduation.py"), "--comp-dir", str(comp_dir), "--single-step"])
+    assert r_grad_blk.returncode != 0
+    assert "fixed_seed_ab_verified" in json.loads(r_grad_blk.stdout)["missing_checks"]
+
+    # 4. Honest --skip-unavailable when compute genuinely cannot rerun full E2E -> passes transparently & renders reason!
+    r_skip = run([
+        sys.executable, str(SCRIPTS_DIR / "fixed_seed_ab.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_good",
+        "--skip-unavailable", "--skip-reason", "AutoDL 当前无 GPU，无法重跑完整大模型训练链路",
+    ])
+    assert r_skip.returncode == 0
+    assert json.loads(r_skip.stdout)["status"] == "SKIPPED_CONDITION_UNAVAILABLE"
+    r_grad_ok = run([sys.executable, str(SCRIPTS_DIR / "check_graduation.py"), "--comp-dir", str(comp_dir), "--single-step", "--require-fixed-seed-ab"])
+    assert r_grad_ok.returncode == 0, r_grad_ok.stdout
+    r_rep_skip = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert "条件受限未运行" in r_rep_skip.stdout and "AutoDL 当前无 GPU" in r_rep_skip.stdout
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -2205,8 +2361,9 @@ def main() -> int:
         test_data_inventory_and_pre_exec_leakage(tmp_root)
         test_3x_to_x_arena_tournament_and_multi_finalist_graduation(tmp_root)
         test_overnight_submission_lease_and_anti_bypass(tmp_root)
+        test_full_pipeline_fixed_seed_ab(tmp_root)
 
-    print("\nALL 21 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 22 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 
