@@ -1059,7 +1059,7 @@ def test_non_degradation_gate(tmp_root: pathlib.Path) -> None:
 
 
 def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
-    print("[TEST 12] Probe-Calibrated Tight Local Ruler (LOPO calibration & Dual-Ruler disagreement rejection)...")
+    print("[TEST 12] Qualitative Online Probe Ruler (directional reliability, watch_folds, & watch-fold non-degradation)...")
     comp_dir = tmp_root / "ruler_comp"
     assert run([
         "bash", str(SCRIPTS_DIR / "init_competition.sh"),
@@ -1081,24 +1081,24 @@ def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
     assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
     assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
 
-    # Simulate a temporal/regime shift competition where Public LB tracks Fold 4 much more tightly than Folds 0..3!
+    # Simulate a regime where Fold 4 moves strictly in lockstep with online LB, while Fold 0 fluctuates noisily!
     base_noise = rng.normal(0.0, 1.0, size=n_train)
     anchor_test = rng.normal(10.0, 2.2, size=n_test)
     p_idx = np.where(folds == 0)[0]
 
-    # Create 5 historical user-approved probes with varied Fold 0..3 vs Fold 4 quality,
-    # where true online LB = 0.85 * fold4_rmse + 0.15 * mean(folds 0..3) + tiny noise!
+    # (exp_id, scale_f0, scale_f123, scale_f4, is_anchor, change_type)
     probe_specs = [
-        ("exp_000_anchor", 1.00, 1.00, True),
-        ("exp_001_probe1", 0.99, 0.96, False),
-        ("exp_002_probe2", 0.985, 0.92, False),
-        ("exp_003_probe3", 0.980, 0.87, False),
-        ("exp_004_probe4", 0.975, 0.82, False),
+        ("exp_000_anchor", 1.00, 1.00, 1.00, True, "anchor"),
+        ("exp_001_probe1", 0.98, 0.99, 0.96, False, "postprocess"),
+        ("exp_002_probe2", 1.02, 0.985, 0.92, False, "postprocess"),  # Noisy Fold 0 fluctuates worse while Fold 4 & LB improve
+        ("exp_003_probe3", 0.978, 0.980, 0.87, False, "ensemble"),
+        ("exp_004_probe4", 0.977, 0.975, 0.82, False, "ensemble"),    # Cleanly advances best to s4=0.82
     ]
-    for exp_id, scale_03, scale_4, is_anchor in probe_specs:
+    for exp_id, s0, s123, s4, is_anchor, ctype in probe_specs:
         oof = y_true.copy()
-        oof[folds != 4] += scale_03 * base_noise[folds != 4]
-        oof[folds == 4] += scale_4 * base_noise[folds == 4]
+        oof[folds == 0] += s0 * base_noise[folds == 0]
+        oof[(folds > 0) & (folds < 4)] += s123 * base_noise[(folds > 0) & (folds < 4)]
+        oof[folds == 4] += s4 * base_noise[folds == 4]
 
         ed = comp_dir / "experiments" / exp_id
         ed.mkdir(parents=True, exist_ok=True)
@@ -1120,46 +1120,43 @@ def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
         e_cmd = [
             sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
             "--comp-dir", str(comp_dir), "--exp-id", exp_id,
-            "--oof", str(ed / "oof_pred.npy"), "--hypothesis", f"Probe {exp_id}",
+            "--oof", str(ed / "oof_pred.npy"), "--hypothesis", f"Probe {exp_id}", "--change-type", ctype,
         ]
         if is_anchor:
             e_cmd.append("--is-anchor")
         assert run(e_cmd).returncode == 0
 
         ev = json.loads((ed / "eval_report.json").read_text(encoding="utf-8"))
-        # If probe triggered suspicious_jump (>2% rel), promote cleanly via dry-run audit so best advances
         if ev["verdict"] == "SUSPICIOUS_AUDIT_REQUIRED":
             ap = ed / "audit.json"
             assert run(["bash", str(SCRIPTS_DIR / "audit_codex.sh"), "--mode", "suspicious_jump", "--comp-dir", str(comp_dir), "--exp-id", exp_id, "--out", str(ap), "--dry-run"]).returncode == 0
             assert run([sys.executable, str(SCRIPTS_DIR / "evaluate.py"), "--comp-dir", str(comp_dir), "--exp-id", exp_id, "--promote-audited", "--audit-json", str(ap)]).returncode == 0
 
         f_scores = ev["fold_scores"]
-        true_lb = 0.85 * float(f_scores["4"]) + 0.15 * float(np.mean([float(f_scores[str(k)]) for k in range(4)])) + 0.02
+        true_lb = float(f_scores["4"]) + 0.02  # Online LB tracks Fold 4 cleanly!
         r_lb = run([
             sys.executable, str(SCRIPTS_DIR / "cv_lb_check.py"),
             "--comp-dir", str(comp_dir), "--record-lb",
-            "--exp-id", exp_id, "--lb", f"{true_lb:.6f}",
+            "--exp-id", exp_id, "--lb", f"{true_lb:.6f}", "--change-type", ctype,
         ])
         assert r_lb.returncode == 0, r_lb.stdout + r_lb.stderr
 
-    # Verify LOPO calibrated ruler picked regularized_fold_weighted with highest weight on Fold 4!
+    # Verify Qualitative Ruler identified Fold 4 in watch_folds, excluded noisy Fold 0, and has NO numeric regression weights!
     ruler_state = json.loads((comp_dir / "state" / "lb_ruler.json").read_text(encoding="utf-8"))
-    assert ruler_state["status"] == "CALIBRATED", ruler_state
+    assert ruler_state["status"] == "CALIBRATED" and ruler_state["mode"] == "qualitative", ruler_state
     assert ruler_state["n_probes"] == 5
-    assert ruler_state["concordance_rate"] >= 0.95
-    assert ruler_state["active_ruler"] == "regularized_fold_weighted", f"Expected regularized_fold_weighted, got {ruler_state}"
-    weights = ruler_state["fold_weights"]
-    assert weights[4] > weights[0], f"Fold 4 should carry highest calibrated weight: {weights}"
+    assert ruler_state["alignment_grade"] == "高度一致"
+    assert "4" in ruler_state["watch_folds"] and "0" not in ruler_state["watch_folds"], f"Unexpected watch_folds: {ruler_state}"
+    assert "fold_weights" not in ruler_state  # Qualitative only — no fragile numeric weights!
 
-    # Verify Dual-Ruler Disagreement Rejection:
-    # Construct a candidate where uniform CV improves (Folds 0..3 drop by -0.0020 each -> 4 * -0.0020 = -0.0080),
-    # while Fold 4 degrades by +0.0050 (so uniform sum -0.0030 < 0 improves raw CV,
-    # YET with Fold 4 carrying higher calibrated weight, the Tight Local Ruler degrades -> RULER_DISAGREEMENT!).
+    # Verify Watch-Fold Non-Degradation Gate:
+    # Candidate improves Folds 0..3 slightly while degrading LB-aligned watch_fold 4 -> REJECTED with WATCH_FOLD_DEGRADATION!
     cand_oof = y_true.copy()
-    cand_oof[folds != 4] += 0.9735 * base_noise[folds != 4]
-    cand_oof[folds == 4] += 0.8250 * base_noise[folds == 4]
+    cand_oof[folds == 0] += 0.980 * base_noise[folds == 0]
+    cand_oof[(folds > 0) & (folds < 4)] += 0.973 * base_noise[(folds > 0) & (folds < 4)]
+    cand_oof[folds == 4] += 0.822 * base_noise[folds == 4]  # degrades watch_fold 4!
 
-    ed_bad = comp_dir / "experiments" / "exp_005_ruler_disagree"
+    ed_bad = comp_dir / "experiments" / "exp_005_watch_fold_drop"
     ed_bad.mkdir(parents=True, exist_ok=True)
     np.save(ed_bad / "oof_pred.npy", cand_oof)
     np.save(ed_bad / "test_pred.npy", anchor_test)
@@ -1167,24 +1164,24 @@ def test_probe_calibrated_lb_ruler(tmp_root: pathlib.Path) -> None:
     np.save(ed_bad / "parity_val_pred.npy", cand_oof[p_idx])
     assert run([
         sys.executable, str(SCRIPTS_DIR / "verify_exp.py"),
-        "--comp-dir", str(comp_dir), "--exp-id", "exp_005_ruler_disagree",
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_005_watch_fold_drop",
         "--oof", str(ed_bad / "oof_pred.npy"), "--test", str(ed_bad / "test_pred.npy"),
         "--parity-pred", str(ed_bad / "parity_val_pred.npy"), "--parity-idx", str(ed_bad / "parity_val_indices.npy"),
     ]).returncode == 0
     r_dis = run([
         sys.executable, str(SCRIPTS_DIR / "evaluate.py"),
-        "--comp-dir", str(comp_dir), "--exp-id", "exp_005_ruler_disagree",
-        "--oof", str(ed_bad / "oof_pred.npy"), "--hypothesis", "Improves raw CV but hurts tight LB ruler",
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_005_watch_fold_drop",
+        "--oof", str(ed_bad / "oof_pred.npy"), "--hypothesis", "Improves other folds but drops watch_fold 4",
     ])
     assert r_dis.returncode == 0, r_dis.stderr
     ev_dis = json.loads(r_dis.stdout)
     assert ev_dis["lb_ruler"]["active"] is True
     assert ev_dis["verdict"] == "REJECT"
-    assert any("RULER_DISAGREEMENT" in m for m in ev_dis["reject_reasons"]), f"Expected RULER_DISAGREEMENT: {ev_dis}"
+    assert any("WATCH_FOLD_DEGRADATION" in m for m in ev_dis["reject_reasons"]), f"Expected WATCH_FOLD_DEGRADATION: {ev_dis}"
 
-    # Verify render_report includes Chinese Tight Local Ruler section cleanly
+    # Verify render_report includes plain-Chinese Qualitative Probe Ruler section cleanly
     r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
-    assert r_rep.returncode == 0 and "历史线上提交与本地标尺校准" in r_rep.stdout
+    assert r_rep.returncode == 0 and "历史线上提交与定性参考标尺" in r_rep.stdout and "重点参考折" in r_rep.stdout
     print("  -> PASS")
 
 

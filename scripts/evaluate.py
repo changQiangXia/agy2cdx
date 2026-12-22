@@ -111,6 +111,7 @@ def main() -> int:
     parser.add_argument("--exp-id", required=True)
     parser.add_argument("--oof", default="")
     parser.add_argument("--hypothesis", default="")
+    parser.add_argument("--change-type", default="", help="Optional qualitative category e.g. postprocess / surgical / ensemble / feature")
     parser.add_argument("--is-anchor", action="store_true")
     parser.add_argument("--has-tunable-params", action="store_true")
     parser.add_argument("--touched-pipeline", action="store_true")
@@ -359,46 +360,21 @@ def main() -> int:
         "failures": nd_failures,
     }
 
-    # Probe-Calibrated Tight Local Ruler Dual-Agreement Check (when state/lb_ruler.json is CALIBRATED)
+    # Qualitative Online Probe Ruler Check (when state/lb_ruler.json is CALIBRATED)
+    # No brittle numeric LB regression — only enforces non-degradation on historically LB-aligned watch_folds + advisories!
     ruler_path = comp_dir / "state" / "lb_ruler.json"
     ruler_cfg = cfg.get("lb_ruler", {})
-    ruler_eval: Dict[str, Any] = {"active": False, "passed": True}
+    ruler_eval: Dict[str, Any] = {"active": False, "passed": True, "failures": [], "advisories": []}
     ruler_failures: List[str] = []
     if ruler_path.exists():
         ruler_state = cio.load_json(ruler_path)
-        if ruler_state.get("status") == "CALIBRATED":
-            dw_path = comp_dir / "locked" / "test_density_weights.npy"
-            dw_s = cio.load_array(dw_path)[search_idx] if dw_path.exists() else None
-            best_fold_std = float(np.std(list(best_fold_scores.values())))
-            cand_r = lbr.score_with_ruler(
-                ruler_state, overall_cv, fold_scores, fold_std, higher_is_better,
-                y_s=y_s, p_s=p_s, density_weights_s=dw_s, metric_mod=metric_mod,
-            )
-            base_r = lbr.score_with_ruler(
-                ruler_state, best_cv, best_fold_scores, best_fold_std, higher_is_better,
-                y_s=y_s, p_s=best_oof[search_idx], density_weights_s=dw_s, metric_mod=metric_mod,
-            )
-            r_delta = cio.signed_delta(cand_r["ruler_score"], base_r["ruler_score"], higher_is_better)
-            min_transfer = float(ruler_state.get("min_transferable_cv_gain", 0.0))
-            clears_noise = bool(r_delta > 0 and delta_vs_best >= min_transfer)
-            dual_ok = r_delta > float(plat_cfg.get("min_abs_gain", 1e-6))
-            if bool(ruler_cfg.get("require_dual_agreement", True)) and not dual_ok:
-                ruler_failures.append(
-                    f"RULER_DISAGREEMENT: tight_ruler ({cand_r['ruler_name']}) delta={r_delta:.6g} <= 0 (online transfer risk)"
-                )
-            ruler_eval = {
-                "active": True,
-                "ruler_name": cand_r["ruler_name"],
-                "base_ruler_score": base_r["ruler_score"],
-                "cand_ruler_score": cand_r["ruler_score"],
-                "ruler_delta_vs_best": round(r_delta, 6),
-                "diagnostic_predicted_lb": cand_r["diagnostic_predicted_lb"],
-                "diagnostic_lb_band_plus_minus": cand_r["diagnostic_lb_band_plus_minus"],
-                "min_transferable_cv_gain": min_transfer,
-                "clears_lb_transfer_noise": clears_noise,
-                "passed": len(ruler_failures) == 0,
-                "failures": ruler_failures,
-            }
+        ruler_eval = lbr.evaluate_against_qualitative_ruler(
+            ruler_state=ruler_state,
+            fold_deltas_vs_best=fold_deltas,
+            change_type=args.change_type,
+            enforce_watch_fold=bool(ruler_cfg.get("enforce_watch_fold_non_degradation", True)),
+        )
+        ruler_failures = list(ruler_eval.get("failures") or [])
 
     # High-Anchor Delicate Regime checks (qualitative scope guard; no rigid line-count or corr cutoffs)
     diff_rep_path = exp_dir / "diff_budget_report.json"
@@ -485,6 +461,7 @@ def main() -> int:
         "timestamp_utc": now_iso,
         "exp_id": args.exp_id,
         "hypothesis": args.hypothesis,
+        "change_type": args.change_type or "未分类",
         "is_anchor": False,
         "has_tunable_params": bool(args.has_tunable_params),
         "touched_pipeline": bool(args.touched_pipeline),

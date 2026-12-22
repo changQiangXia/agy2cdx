@@ -61,11 +61,8 @@
   },
   "lb_ruler": {
     "min_probes_to_calibrate": 3,
-    "min_probes_for_fold_weights": 4,
-    "fold_weight_l2_reg": 0.50,
-    "min_fold_weight": 0.05,
-    "require_dual_agreement": true,
-    "transfer_noise_multiplier": 1.25
+    "watch_fold_min_concordance": 0.85,
+    "enforce_watch_fold_non_degradation": true
   },
   "runtime_budget": {
     "kaggle_timeout_limit_sec": 32400,

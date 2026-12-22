@@ -68,6 +68,7 @@ def main() -> int:
     parser.add_argument("--exp-id", default="")
     parser.add_argument("--lb", type=float, default=None)
     parser.add_argument("--local-cv", type=float, default=None)
+    parser.add_argument("--change-type", default="", help="Optional qualitative tag e.g. postprocess / ensemble / surgical / feature")
     parser.add_argument("--note", default="")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--clear-cv-broken", action="store_true")
@@ -116,6 +117,7 @@ def main() -> int:
             "exp_id": args.exp_id,
             "local_cv": float(local_cv),
             "public_lb": float(args.lb),
+            "change_type": args.change_type or "未分类",
             "note": args.note,
             "status": "SCORED",
         }
@@ -129,16 +131,15 @@ def main() -> int:
         state["report_rendered_for_latest_state"] = False
         cio.save_json(state_path, state)
 
-    # Auto-calibrate Tight Local Ruler whenever enough user-approved LB probes exist
+    # Auto-refresh Qualitative Online Probe Ruler whenever enough user-approved LB probes exist
     if args.record_lb and not result["cv_broken"]:
         ruler_res = lbr.calibrate(comp_dir)
         result["lb_ruler_calibration"] = {
             "status": ruler_res.get("status"),
             "n_probes": ruler_res.get("n_probes"),
-            "active_ruler": ruler_res.get("active_ruler"),
-            "concordance_rate": ruler_res.get("concordance_rate"),
-            "lopo_residual_rmse": ruler_res.get("lopo_residual_rmse"),
-            "min_transferable_cv_gain": ruler_res.get("min_transferable_cv_gain"),
+            "alignment_grade": ruler_res.get("alignment_grade"),
+            "watch_folds": ruler_res.get("watch_folds"),
+            "qualitative_guidance": ruler_res.get("qualitative_guidance"),
         }
 
     print(json.dumps(result, indent=2, ensure_ascii=False))

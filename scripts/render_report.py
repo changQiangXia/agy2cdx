@@ -50,14 +50,6 @@ BREAKER_CN = {
     "NO_VERIFIED_IMPROVEMENT_SATURATED": "连续多轮尝试并转向排查后仍无可靠提升，已诚实收口",
 }
 
-RULER_NAME_CN = {
-    "uniform_oof": "全样本标准本地分",
-    "mean_fold": "各折平均本地分",
-    "variance_penalized_lcb": "兼顾稳定性的保守本地分",
-    "adversarial_density_weighted": "按测试集分布加权的本地分",
-    "regularized_fold_weighted": "按历史线上提交校准的分折加权标尺",
-}
-
 
 def fmt(val: Any, nd: int = 6) -> str:
     if val is None:
@@ -89,8 +81,8 @@ def translate_reason(raw: str) -> str:
         return "改动的样本里误伤过多（改对率不达标）"
     if "SURGICAL_TEST_RATE_SHIFT" in s:
         return "测试集触发改动的比例与本地偏差过大"
-    if "RULER_DISAGREEMENT" in s:
-        return "与历史线上校准标尺方向相反（线上掉分风险）"
+    if "WATCH_FOLD_DEGRADATION" in s or "RULER_DISAGREEMENT" in s:
+        return "与历史线上最同频的参考折出现掉分（线上风险偏高）"
     if "SCOPE_CREEP_FAIL" in s or "SILENT_SCOPE_CREEP" in s:
         return "后处理阶段违规改了随机种子、折划分或模型超参"
     if "plateau_failed" in s:
@@ -236,10 +228,14 @@ def main() -> int:
                 for adv in dr.get("advisories") or []:
                     lines.append(f"  - *提醒*：{adv}")
             if rl.get("active"):
-                r_cn = RULER_NAME_CN.get(str(rl.get("ruler_name")), str(rl.get("ruler_name")))
+                wf = rl.get("watch_folds") or []
+                wf_deltas = rl.get("watch_fold_deltas") or {}
+                wf_str = f"重点参考折 {wf} 变化 `{wf_deltas}`" if wf else "按全局方向核对"
                 lines.append(
-                    f"- **历史线上标尺核对**：使用「{r_cn}」，相对上一最佳变化 `{fmt_signed(rl.get('ruler_delta_vs_best'))}`（{'✅ 超过线上波动噪声带' if rl.get('clears_lb_transfer_noise') else '⚠️ 提升偏小，接近线上波动范围'}，参考线上分预估 `{fmt(rl.get('diagnostic_predicted_lb'))} ± {fmt(rl.get('diagnostic_lb_band_plus_minus'))}`）"
+                    f"- **历史线上探针定性核对**：历史方向「{rl.get('alignment_grade', '-')}」，{wf_str}（{'✅ 重点参考折未掉分' if rl.get('passed') else '❌ 重点参考折掉分'}）"
                 )
+                for adv in rl.get("advisories") or []:
+                    lines.append(f"  - *提醒*：{adv}")
 
         if best_ver_p.exists():
             bv = cio.load_json(best_ver_p)
@@ -318,24 +314,34 @@ def main() -> int:
         lines.append("| - | *（暂无实验记录）* | - | - | - | - | - | - | - |")
     lines.append("")
 
-    # Section 4: Historical LB probes & calibration ruler
+    # Section 4: Historical LB probes & qualitative ruler
     ruler_p = comp_dir / "state" / "lb_ruler.json"
     if anchors or ruler_p.exists():
         lines.extend([
-            "## 四、历史线上提交与本地标尺校准",
+            "## 四、历史线上提交与定性参考标尺",
             "",
         ])
         if ruler_p.exists():
             rs = cio.load_json(ruler_p)
-            r_cn = RULER_NAME_CN.get(str(rs.get("active_ruler")), str(rs.get("active_ruler")))
             if rs.get("status") == "CALIBRATED":
-                conc_pct = float(rs.get("concordance_rate") or 0.0) * 100.0
+                conc_pct = float(rs.get("overall_concordance_rate") or 0.0) * 100.0
+                gap_grade = (rs.get("gap_stability") or {}).get("grade", "-")
+                wf = rs.get("watch_folds") or []
+                pats = rs.get("change_patterns") or {}
                 lines.append(
-                    f"- **校准状态**：✅ 已生效（基于 `{rs.get('n_probes')}` 次线上提交校准）｜选用标尺：**{r_cn}**｜历史排序一致率 **`{conc_pct:.1f}%`**｜线上预测误差约 `±{fmt(rs.get('lopo_residual_rmse'), 4)}`｜建议单次可感知净提升门槛 `{fmt(rs.get('min_transferable_cv_gain'), 4)}`"
+                    f"- **定性总评**：基于 `{rs.get('n_probes')}` 次历史线上提交，本地与线上方向 **`{rs.get('alignment_grade')}`**（历史 `{rs.get('overall_concordant_pairs')}/{rs.get('overall_n_pairs')}` 对同向，同向率 `{conc_pct:.0f}%`）｜分差走势：{gap_grade}"
                 )
+                if wf:
+                    lines.append(f"- **重点参考折**：第 `{', '.join(wf)}` 折与历史线上最同频（优化时重点确保不掉分）")
+                if pats.get("effective_patterns"):
+                    lines.append(f"- **历史线上有效方向**：{'；'.join(pats['effective_patterns'])}")
+                if pats.get("risky_patterns"):
+                    lines.append(f"- **历史线上易翻车方向**：{'；'.join(pats['risky_patterns'])}")
+                if rs.get("qualitative_guidance"):
+                    lines.append(f"- **定性实战结论**：{rs.get('qualitative_guidance')}")
             else:
                 lines.append(
-                    f"- **校准状态**：暂未启用（当前已有 `{rs.get('n_probes', 0)}` 次线上提交，满 `{rs.get('min_probes_required', 3)}` 次后自动建立紧致校准标尺）"
+                    f"- **定性标尺状态**：暂未启用（当前已有 `{rs.get('n_probes', 0)}` 次线上提交，满 `{rs.get('min_probes_required', 3)}` 次后自动归纳定性参考标尺）"
                 )
             lines.append("")
         if anchors:

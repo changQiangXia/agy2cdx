@@ -56,18 +56,15 @@ Near the leaderboard frontier, **diminishing marginal returns (边缘效应)** d
    - Target ONLY high-confidence conflict rows: **`modification_rate <= 5%`** (tighter `1%–2%` is even better!), **`surgical_precision = n_helped / (n_helped + n_hurt) >= 70%`** (`collateral_damage_rate <= 30%`), and **`test_oof_mod_rate_ratio in [0.40, 2.50]`**.
    - Single-variable restraint: test one surgical rule at a time, then prune via Stage 4 LOO ablation.
 
-## 6. Probe-Calibrated Tight Local Ruler (`scripts/lb_ruler.py`)
-Once you organically accumulate `M >= 3` **user-approved** online submissions with real Public LB scores in `registry/lb_anchors.jsonl`, treat them as **calibration probes** (NEVER submit dummy LB probes to leak targets!):
-1. **Strict Anti-Overfitting LOPO Calibration**:
-   - `lb_ruler.py --calibrate` compares candidate local rulers strictly via **Leave-One-Probe-Out (LOPO) Cross-Validation**:
-     - `uniform_oof` (unweighted overall OOF)
-     - `mean_fold` (unweighted fold average)
-     - `variance_penalized_lcb` (`CV ± 0.5 * fold_std` — rewards fold stability)
-     - `adversarial_density_weighted` (0-DOF test-density reweighting if `locked/test_density_weights.npy` was saved in Phase 0)
-     - `regularized_fold_weighted` (ONLY when `M >= 4`: heavily L2-shrunk toward uniform on bounded simplex `w_k >= 0.05`, selected ONLY if it strictly beats `uniform_oof` in LOPO RMSE & concordance!).
-2. **Dual-Ruler Agreement Enforcement**:
-   - Once `state/lb_ruler.json` reaches `CALIBRATED`, `evaluate.py` evaluates every new candidate on BOTH the primary locked metric AND the Tight Local Ruler (`ruler_delta_vs_best > 0`), rejecting candidates with `RULER_DISAGREEMENT` so local gains maximize real online transfer.
-   - Also tracks `min_transferable_cv_gain` (CV-LB noise band) so you avoid wasting daily submission slots on gains smaller than the CV-LB residual noise floor!
+## 6. Qualitative Online Probe Ruler (`scripts/lb_ruler.py`)
+Once you organically accumulate `M >= 3` **user-approved** online submissions with real Public LB scores in `registry/lb_anchors.jsonl`, treat them as **qualitative probes** — **do NOT fit brittle numeric `LB = a*CV + b` regressions or numeric fold weights from 4–6 noisy LB points!**
+1. **Four Qualitative Insights Automatically Extracted (`state/lb_ruler.json`)**:
+   - **Directional Reliability Grade (`alignment_grade`)**: `高度一致` / `大体一致` / `存在分歧（需谨慎）` from pairwise historical order agreement.
+   - **High-Trust Reference Folds (`watch_folds`)**: Qualitatively identifies which fold(s) historically moved in lockstep with online LB (zero numeric weights fitted!).
+   - **CV-LB Gap Trend (`gap_stability`)**: Whether the gap between local CV and online LB stays stable or is widening (early warning of local overfitting).
+   - **Effective vs Risky Change Patterns**: Summarizes by `change_type` (e.g. `postprocess`, `surgical`, `ensemble`, `feature`) which kinds of changes transferred online vs backfired.
+2. **Qualitative Guard in `evaluate.py`**:
+   - Rejects candidates that clearly degrade the historically LB-aligned `watch_folds` (`WATCH_FOLD_DEGRADATION`) and attaches plain-Chinese reminders whenever a candidate touches a historically risky `change_type`.
 
 ## 7. Submission Timeout & `< 1 MB` Code-Size Prevention Gate (`scripts/runtime_budget_check.py`)
 Never lose a medal to a Kaggle Notebook Timeout or get rejected by Kaggle's official **1 MB code upload limit**!

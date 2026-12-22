@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Probe-Calibrated Tight Local Ruler (lb_ruler.py).
+"""Qualitative Online Probe Ruler (lb_ruler.py) — 定性线上探针标尺（不做脆弱的定量拟合）。
 
-Once we accumulate M >= 3 user-approved online Kaggle submissions with real Public LB
-scores in `registry/lb_anchors.jsonl`, treat those historical submissions as PROBES
-to calibrate a tight, LOPO-verified local ruler (`state/lb_ruler.json`) so local gains
-maximize probability of online LB improvement — WITHOUT overfitting Public LB!
+Core Philosophy:
+Trying to fit exact numerical fold weights or `LB = a*CV + b` linear regression from
+4–6 noisy online submissions is brittle and misleading. Instead, once we have M >= 3
+user-approved online submissions (`registry/lb_anchors.jsonl`), treat them as
+QUALITATIVE PROBES to answer 4 practical questions:
 
-How overfitting the M probes is prevented:
-  1. Every candidate ruler is evaluated strictly via Leave-One-Probe-Out (LOPO) CV.
-  2. Candidate rulers include:
-     - `uniform_oof` (standard unweighted overall OOF)
-     - `mean_fold` (unweighted fold average)
-     - `variance_penalized_lcb` (penalizes fold_std so unstable gains lose)
-     - `adversarial_density_weighted` (0-DOF test-density reweighting if locked/test_density_weights.npy exists)
-     - `regularized_fold_weighted` (ONLY when M >= 4; heavily L2-shrunk toward uniform on bounded simplex
-       with min_weight >= 0.05; selected ONLY if it strictly beats `uniform_oof` in LOPO!)
-  3. Computes `min_transferable_cv_gain` (CV-LB transfer noise floor) and pairwise concordance / Kendall tau.
-  4. `evaluate.py` enforces Dual-Ruler Agreement whenever `state/lb_ruler.json` is CALIBRATED.
+  1. 方向一致度定性评级 (`alignment_grade`):
+     Across all historical pairs, how reliably did "local up -> online LB up" hold?
+     (`高度一致` / `大体一致` / `存在分歧（需谨慎）`)
+  2. 哪几折最贴合线上 (`watch_folds`):
+     Which fold(s) showed the strongest pairwise directional agreement with Public LB?
+     (NO numeric fold weights fitted — simply flagged as high-trust reference folds
+     that future optimizations must NOT degrade!)
+  3. 本地与线上分差走势 (`gap_stability`):
+     Is `LB - CV` staying roughly stable, or widening as local CV rises (warning sign
+     of local overfitting)?
+  4. 哪类改动历史上线上管用 vs 易翻车 (`effective_patterns` / `risky_patterns`):
+     Qualitative summary by `change_type` (e.g., `postprocess`, `ensemble`, `surgical`)
+     showing what reliably transferred online vs what backfired.
+
+Outputs `state/lb_ruler.json`.
 
 Usage:
   python3 scripts/lb_ruler.py --comp-dir DIR --calibrate
@@ -26,12 +31,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime
 import json
-import math
 import pathlib
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List
 
 import numpy as np
 
@@ -40,188 +45,116 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import common_io as cio  # noqa: E402
 
 
-def project_bounded_simplex(w: np.ndarray, min_w: float = 0.05) -> np.ndarray:
-    """Project weight vector onto {w >= min_w, sum(w) == 1}."""
-    k = len(w)
-    if k == 0:
-        return w
-    floor = min(min_w, 1.0 / k)
-    rem = 1.0 - k * floor
-    v = np.maximum(w - floor, 0.0)
-    s = float(np.sum(v))
-    if s <= 1e-12:
-        return np.full(k, 1.0 / k, dtype=np.float64)
-    return floor + rem * (v / s)
+def assess_gap_stability(probes: List[Dict[str, Any]], higher_is_better: bool) -> Dict[str, Any]:
+    """Qualitative assessment of whether the CV-LB gap is stable or widening over time."""
+    # Order chronologically by anchor timestamp
+    gaps = [float(p["public_lb"]) - float(p["local_cv"]) for p in probes]
+    if len(gaps) < 3:
+        return {"grade": "样本较少暂不判断", "gaps": [round(g, 6) for g in gaps]}
 
+    # Signed gap where larger positive means LB is falling behind CV
+    # higher_is_better: gap_lag = CV - LB (larger => LB lags more behind CV)
+    # lower_is_better:  gap_lag = LB - CV (larger => LB is worse/higher than CV)
+    lags = [
+        (float(p["local_cv"]) - float(p["public_lb"])) if higher_is_better
+        else (float(p["public_lb"]) - float(p["local_cv"]))
+        for p in probes
+    ]
+    lag_std = float(np.std(lags))
+    cv_span = max(float(np.max([p["local_cv"] for p in probes]) - np.min([p["local_cv"] for p in probes])), 1e-6)
+    drift = lags[-1] - lags[0]
 
-def fit_monotone_linear(x: np.ndarray, y: np.ndarray) -> Tuple[float, float]:
-    """Fit LB_hat = a * x + b with non-negative directional slope a >= 0 (same metric orientation)."""
-    xm = float(np.mean(x))
-    ym = float(np.mean(y))
-    dx = x - xm
-    dy = y - ym
-    denom = float(np.sum(dx * dx))
-    if denom <= 1e-15:
-        return 1.0, ym - xm
-    a = float(np.sum(dx * dy) / denom)
-    if a < 0.0:
-        a = 0.0
-    b = ym - a * xm
-    return a, b
-
-
-def fit_regularized_fold_weights(
-    fold_matrix: np.ndarray,
-    lb_vec: np.ndarray,
-    l2_reg: float = 0.50,
-    min_w: float = 0.05,
-) -> np.ndarray:
-    """Fit fold weights w shrunk toward uniform 1/K minimizing ||(F w - mean) - (lb - mean)||^2 + reg*||w - u||^2."""
-    m, k = fold_matrix.shape
-    u = np.full(k, 1.0 / k, dtype=np.float64)
-    if m < 3 or k < 2:
-        return u
-
-    # Center across probes so intercept cancels out cleanly
-    Fc = fold_matrix - np.mean(fold_matrix, axis=0, keepdims=True)
-    yc = lb_vec - float(np.mean(lb_vec))
-
-    # Scale regularization relative to trace(Fc^T Fc) so it is metric-scale invariant
-    scale = max(float(np.trace(Fc.T @ Fc)) / float(k), 1e-9)
-    lam = float(l2_reg) * scale
-    A = Fc.T @ Fc + lam * np.eye(k)
-    rhs = Fc.T @ yc + lam * u
-    try:
-        w_raw = np.linalg.solve(A, rhs)
-    except np.linalg.LinAlgError:
-        w_raw = u
-    return project_bounded_simplex(w_raw, min_w=min_w)
-
-
-def evaluate_lopo_scalar_ruler(scores: np.ndarray, lbs: np.ndarray) -> Dict[str, Any]:
-    """Leave-One-Probe-Out evaluation for a fixed (0-DOF) local ruler."""
-    m = len(scores)
-    preds = np.empty(m, dtype=np.float64)
-    for i in range(m):
-        mask = np.ones(m, dtype=bool)
-        mask[i] = False
-        a, b = fit_monotone_linear(scores[mask], lbs[mask])
-        preds[i] = a * scores[i] + b
-    resid = lbs - preds
-    rmse = float(np.sqrt(np.mean(resid ** 2)))
-    a_full, b_full = fit_monotone_linear(scores, lbs)
-    kt = cio.kendall_tau_concordance(scores, lbs)
-    sp = cio.spearman_rho(scores, lbs)
-    return {
-        "lopo_residual_rmse": round(rmse, 6),
-        "kendall_tau": kt["kendall_tau"],
-        "concordance_rate": kt["concordance_rate"],
-        "spearman_rho": sp,
-        "slope": round(a_full, 6),
-        "intercept": round(b_full, 6),
-        "lopo_predictions": [round(float(v), 6) for v in preds],
-    }
-
-
-def evaluate_lopo_fold_weighted_ruler(
-    fold_matrix: np.ndarray,
-    lbs: np.ndarray,
-    l2_reg: float = 0.50,
-    min_w: float = 0.05,
-) -> Dict[str, Any]:
-    """Strict Leave-One-Probe-Out evaluation where fold weights are fitted ONLY on the M-1 training probes."""
-    m = len(lbs)
-    lopo_scores = np.empty(m, dtype=np.float64)
-    preds = np.empty(m, dtype=np.float64)
-    for i in range(m):
-        mask = np.ones(m, dtype=bool)
-        mask[i] = False
-        w_i = fit_regularized_fold_weights(fold_matrix[mask], lbs[mask], l2_reg=l2_reg, min_w=min_w)
-        tr_scores = fold_matrix[mask] @ w_i
-        va_score = float(fold_matrix[i] @ w_i)
-        a, b = fit_monotone_linear(tr_scores, lbs[mask])
-        lopo_scores[i] = va_score
-        preds[i] = a * va_score + b
-
-    resid = lbs - preds
-    rmse = float(np.sqrt(np.mean(resid ** 2)))
-    w_full = fit_regularized_fold_weights(fold_matrix, lbs, l2_reg=l2_reg, min_w=min_w)
-    full_scores = fold_matrix @ w_full
-    a_full, b_full = fit_monotone_linear(full_scores, lbs)
-    # Report LOPO concordance (using honest out-of-probe predicted LB order) to prevent optimistic bias!
-    kt = cio.kendall_tau_concordance(preds, lbs)
-    sp = cio.spearman_rho(preds, lbs)
-    return {
-        "lopo_residual_rmse": round(rmse, 6),
-        "kendall_tau": kt["kendall_tau"],
-        "concordance_rate": kt["concordance_rate"],
-        "spearman_rho": sp,
-        "slope": round(a_full, 6),
-        "intercept": round(b_full, 6),
-        "fold_weights": [round(float(v), 6) for v in w_full],
-        "lopo_predictions": [round(float(v), 6) for v in preds],
-    }
-
-
-def compute_density_weighted_score(
-    y_s: np.ndarray,
-    p_s: np.ndarray,
-    weights_s: np.ndarray,
-    higher_is_better: bool,
-    metric_mod,
-) -> float:
-    """Compute test-density-weighted OOF score (uses metric_mod.weighted_metric if present, else weighted RMSE/MAE)."""
-    w = np.asarray(weights_s, dtype=np.float64)
-    w = np.maximum(w, 1e-6)
-    w = w / float(np.sum(w))
-    if hasattr(metric_mod, "compute_weighted_metric"):
-        return float(metric_mod.compute_weighted_metric(y_s, p_s, w))
-    name = str(getattr(metric_mod, "METRIC_NAME", "rmse")).lower()
-    if name == "mae":
-        return float(np.sum(w * np.abs(y_s - p_s)))
-    if name == "logloss":
-        p = np.clip(p_s, 1e-15, 1.0 - 1e-15)
-        return float(-np.sum(w * (y_s * np.log(p) + (1.0 - y_s) * np.log(1.0 - p))))
-    return float(math.sqrt(float(np.sum(w * ((y_s - p_s) ** 2)))))
-
-
-def score_with_ruler(
-    ruler_state: Dict[str, Any],
-    overall_cv: float,
-    fold_scores: Dict[str, float],
-    fold_std: float,
-    higher_is_better: bool,
-    y_s: Optional[np.ndarray] = None,
-    p_s: Optional[np.ndarray] = None,
-    density_weights_s: Optional[np.ndarray] = None,
-    metric_mod=None,
-) -> Dict[str, Any]:
-    """Compute a candidate's Tight Local Ruler score and diagnostic predicted LB interval."""
-    name = ruler_state.get("active_ruler", "uniform_oof")
-    fold_keys = ruler_state.get("fold_keys") or sorted(fold_scores.keys(), key=lambda x: int(x) if str(x).isdigit() else str(x))
-
-    if name == "mean_fold":
-        val = float(np.mean([float(fold_scores[k]) for k in fold_keys]))
-    elif name == "variance_penalized_lcb":
-        lam = float(ruler_state.get("lcb_lambda", 0.5))
-        val = float(overall_cv - lam * fold_std) if higher_is_better else float(overall_cv + lam * fold_std)
-    elif name == "regularized_fold_weighted" and ruler_state.get("fold_weights"):
-        weights = ruler_state["fold_weights"]
-        val = float(sum(float(w) * float(fold_scores[k]) for w, k in zip(weights, fold_keys)))
-    elif name == "adversarial_density_weighted" and y_s is not None and p_s is not None and density_weights_s is not None and metric_mod is not None:
-        val = compute_density_weighted_score(y_s, p_s, density_weights_s, higher_is_better, metric_mod)
+    if drift > max(0.5 * cv_span, 1.5 * lag_std) and lags[-1] > float(np.mean(lags[:-1])):
+        grade = "分差有扩大趋势（警惕本地过拟合）"
+    elif lag_std <= 0.35 * cv_span:
+        grade = "分差大体稳定（本地可信度较好）"
     else:
-        val = float(overall_cv)
+        grade = "分差存在一定波动（小幅改动需更谨慎）"
 
-    slope = float(ruler_state.get("slope", 1.0))
-    intercept = float(ruler_state.get("intercept", 0.0))
-    rmse = float(ruler_state.get("lopo_residual_rmse", 0.0))
-    pred_lb = slope * val + intercept
     return {
-        "ruler_name": name,
-        "ruler_score": round(val, 6),
-        "diagnostic_predicted_lb": round(pred_lb, 6),
-        "diagnostic_lb_band_plus_minus": round(1.5 * rmse, 6),
+        "grade": grade,
+        "latest_gap_lb_minus_cv": round(gaps[-1], 6),
+        "first_gap_lb_minus_cv": round(gaps[0], 6),
+    }
+
+
+def summarize_change_patterns(probes: List[Dict[str, Any]], higher_is_better: bool) -> Dict[str, Any]:
+    """Qualitative summary of which change types transferred positively online vs backfired."""
+    if len(probes) < 2:
+        return {"effective_patterns": [], "risky_patterns": [], "by_type": {}}
+
+    stats: Dict[str, Dict[str, int]] = collections.defaultdict(lambda: {"helped_online": 0, "hurt_online": 0, "flat": 0})
+    for i in range(1, len(probes)):
+        prev = probes[i - 1]
+        cur = probes[i]
+        ctype = str(cur.get("change_type") or "未分类")
+        cv_d = cio.signed_delta(float(cur["local_cv"]), float(prev["local_cv"]), higher_is_better)
+        lb_d = cio.signed_delta(float(cur["public_lb"]), float(prev["public_lb"]), higher_is_better)
+        if cv_d > 1e-7:
+            if lb_d > 1e-7:
+                stats[ctype]["helped_online"] += 1
+            elif lb_d < -1e-7:
+                stats[ctype]["hurt_online"] += 1
+            else:
+                stats[ctype]["flat"] += 1
+
+    effective = []
+    risky = []
+    for ctype, s in sorted(stats.items()):
+        if s["helped_online"] > 0 and s["hurt_online"] == 0:
+            effective.append(f"{ctype}（{s['helped_online']} 次本地涨→线上同涨）")
+        elif s["hurt_online"] > 0:
+            risky.append(f"{ctype}（出现 {s['hurt_online']} 次本地涨但线上掉）")
+
+    return {
+        "effective_patterns": effective,
+        "risky_patterns": risky,
+        "by_type": dict(stats),
+    }
+
+
+def evaluate_against_qualitative_ruler(
+    ruler_state: Dict[str, Any],
+    fold_deltas_vs_best: Dict[str, float],
+    change_type: str = "",
+    enforce_watch_fold: bool = True,
+) -> Dict[str, Any]:
+    """Qualitative check of a new candidate against calibrated probe takeaways (no numeric LB formulas)."""
+    if ruler_state.get("status") != "CALIBRATED":
+        return {"active": False, "passed": True, "failures": [], "advisories": []}
+
+    watch_folds = [str(f) for f in (ruler_state.get("watch_folds") or [])]
+    degraded_watch: Dict[str, float] = {}
+    for wf in watch_folds:
+        if wf in fold_deltas_vs_best and float(fold_deltas_vs_best[wf]) < -1e-6:
+            degraded_watch[wf] = round(float(fold_deltas_vs_best[wf]), 6)
+
+    failures: List[str] = []
+    advisories: List[str] = []
+
+    if enforce_watch_fold and degraded_watch:
+        failures.append(
+            f"WATCH_FOLD_DEGRADATION: 与历史线上最同频的参考折 {list(degraded_watch.keys())} 出现掉分 ({degraded_watch})"
+        )
+
+    risky_by_type = (ruler_state.get("change_patterns") or {}).get("by_type") or {}
+    if change_type and (risky_by_type.get(change_type) or {}).get("hurt_online", 0) > 0:
+        advisories.append(
+            f"历史上「{change_type}」类改动曾出现本地涨但线上掉分的情况，建议红队重点核查线上可复现性。"
+        )
+
+    if ruler_state.get("alignment_grade") == "存在分歧（需谨慎）":
+        advisories.append("历史线上探针整体方向存在分歧，单靠微弱本地涨幅难以保证线上复现，建议更保守。")
+
+    return {
+        "active": True,
+        "alignment_grade": ruler_state.get("alignment_grade"),
+        "watch_folds": watch_folds,
+        "watch_fold_deltas": {wf: round(float(fold_deltas_vs_best[wf]), 6) for wf in watch_folds if wf in fold_deltas_vs_best},
+        "degraded_watch_folds": degraded_watch,
+        "passed": len(failures) == 0,
+        "failures": failures,
+        "advisories": advisories,
     }
 
 
@@ -229,23 +162,25 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
     cfg = cio.load_json(comp_dir / "competition_config.json")
     ruler_cfg = cfg.get("lb_ruler", {})
     min_probes = int(ruler_cfg.get("min_probes_to_calibrate", 3))
-    min_probes_fw = int(ruler_cfg.get("min_probes_for_fold_weights", 4))
-    l2_reg = float(ruler_cfg.get("fold_weight_l2_reg", 0.50))
-    min_w = float(ruler_cfg.get("min_fold_weight", 0.05))
-    noise_mult = float(ruler_cfg.get("transfer_noise_multiplier", 1.25))
+    wf_min_conc = float(ruler_cfg.get("watch_fold_min_concordance", 0.85))
 
     metric_mod = cio.load_locked_metric(comp_dir)
     higher_is_better = bool(getattr(metric_mod, "HIGHER_IS_BETTER", cfg.get("higher_is_better", False)))
 
     anchors_raw = cio.read_jsonl(comp_dir / "registry" / "lb_anchors.jsonl")
-    # Keep latest scored LB per exp_id
+    # Preserve chronological order while keeping latest LB per exp_id
     by_exp: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
     for a in anchors_raw:
         if a.get("public_lb") is not None and a.get("exp_id"):
-            by_exp[str(a["exp_id"])] = a
+            eid = str(a["exp_id"])
+            if eid not in by_exp:
+                order.append(eid)
+            by_exp[eid] = a
 
     probes: List[Dict[str, Any]] = []
-    for exp_id, anchor in by_exp.items():
+    for exp_id in order:
+        anchor = by_exp[exp_id]
         eval_p = comp_dir / "experiments" / exp_id / "eval_report.json"
         if not eval_p.exists():
             continue
@@ -255,10 +190,10 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
         probes.append({
             "exp_id": exp_id,
             "public_lb": float(anchor["public_lb"]),
-            "overall_cv": float(ev["overall_cv"]),
+            "local_cv": float(ev["overall_cv"]),
             "fold_scores": ev["fold_scores"],
-            "fold_std": float(ev.get("fold_std", 0.0)),
-            "oof_path": ev.get("oof_path"),
+            "change_type": anchor.get("change_type") or ev.get("change_type") or "未分类",
+            "note": anchor.get("note") or ev.get("hypothesis") or "",
         })
 
     out_path = comp_dir / "state" / "lb_ruler.json"
@@ -270,97 +205,94 @@ def calibrate(comp_dir: pathlib.Path) -> Dict[str, Any]:
             "status": "INSUFFICIENT_PROBES",
             "n_probes": len(probes),
             "min_probes_required": min_probes,
-            "active_ruler": "uniform_oof",
-            "note": f"Need at least {min_probes} user-approved scored LB probes (have {len(probes)}) to calibrate a tight local ruler.",
+            "alignment_grade": "探针不足",
+            "watch_folds": [],
+            "qualitative_guidance": f"当前仅有 {len(probes)} 次线上出分记录，满 {min_probes} 次后自动生成定性线上参考标尺。",
         }
         cio.save_json(out_path, payload)
         return payload
 
+    lbs = [p["public_lb"] for p in probes]
+    cvs = [p["local_cv"] for p in probes]
+    overall_kt = cio.kendall_tau_concordance(cvs, lbs)
+    overall_conc = float(overall_kt["concordance_rate"])
+
+    # Qualitative alignment grade
+    if overall_conc >= 0.85:
+        alignment_grade = "高度一致"
+    elif overall_conc >= 0.65:
+        alignment_grade = "大体一致"
+    else:
+        alignment_grade = "存在分歧（需谨慎）"
+
+    # Per-fold qualitative directional alignment (NO numeric weight fitting!)
     fold_keys = sorted(probes[0]["fold_scores"].keys(), key=lambda x: int(x) if str(x).isdigit() else str(x))
-    lbs = np.asarray([p["public_lb"] for p in probes], dtype=np.float64)
-    uniform_scores = np.asarray([p["overall_cv"] for p in probes], dtype=np.float64)
-    fold_matrix = np.asarray([[float(p["fold_scores"][k]) for k in fold_keys] for p in probes], dtype=np.float64)
-    mean_fold_scores = np.mean(fold_matrix, axis=1)
-    fold_stds = np.asarray([p["fold_std"] for p in probes], dtype=np.float64)
-    lcb_lambda = 0.5
-    lcb_scores = (uniform_scores - lcb_lambda * fold_stds) if higher_is_better else (uniform_scores + lcb_lambda * fold_stds)
+    fold_alignment: Dict[str, Dict[str, Any]] = {}
+    for fk in fold_keys:
+        f_vals = [float(p["fold_scores"][fk]) for p in probes]
+        kt = cio.kendall_tau_concordance(f_vals, lbs)
+        c_rate = float(kt["concordance_rate"])
+        if c_rate >= 0.85:
+            tag = "高度同频（重点参考）"
+        elif c_rate >= 0.65:
+            tag = "基本同向"
+        else:
+            tag = "与线上常背离（弱参考）"
+        fold_alignment[fk] = {
+            "concordance_rate": c_rate,
+            "concordant_pairs": kt["concordant_pairs"],
+            "n_pairs": kt["n_pairs"],
+            "qualitative_tag": tag,
+        }
 
-    candidates: Dict[str, Dict[str, Any]] = {
-        "uniform_oof": evaluate_lopo_scalar_ruler(uniform_scores, lbs),
-        "mean_fold": evaluate_lopo_scalar_ruler(mean_fold_scores, lbs),
-        "variance_penalized_lcb": evaluate_lopo_scalar_ruler(lcb_scores, lbs),
-    }
+    # Select high-trust watch_folds qualitatively:
+    # ONLY highlight specific folds that strictly outperform the weaker folds and clear wf_min_conc
+    # (if all folds are tied at the same concordance, no special subset is singled out — rely on global non-degradation!)
+    conc_values = [fold_alignment[fk]["concordance_rate"] for fk in fold_keys]
+    best_fold_conc = max(conc_values)
+    worst_fold_conc = min(conc_values)
+    watch_folds: List[str] = []
+    if best_fold_conc >= wf_min_conc:
+        if best_fold_conc - worst_fold_conc >= 0.15:
+            # Distinctly stronger LB-aligned fold(s) exist!
+            watch_folds = [fk for fk in fold_keys if fold_alignment[fk]["concordance_rate"] >= max(wf_min_conc, best_fold_conc - 0.05)]
+        else:
+            # All folds are uniformly aligned with LB
+            watch_folds = list(fold_keys)
 
-    # Optional 0-DOF Adversarial Validation test-density weighted ruler
-    dw_path = comp_dir / "locked" / "test_density_weights.npy"
-    if dw_path.exists():
-        y_true, _, _ = cio.load_folds(comp_dir, cfg)
-        lb_idx = cio.load_lockbox(comp_dir, len(y_true))
-        s_idx = np.asarray(lb_idx["search_indices"], dtype=np.int64)
-        dw = cio.load_array(dw_path)
-        if len(dw) == len(y_true):
-            dw_scores = []
-            valid_dw = True
-            for p in probes:
-                if p.get("oof_path") and pathlib.Path(p["oof_path"]).exists():
-                    oof = cio.load_array(pathlib.Path(p["oof_path"]))
-                    dw_scores.append(compute_density_weighted_score(y_true[s_idx], oof[s_idx], dw[s_idx], higher_is_better, metric_mod))
-                else:
-                    valid_dw = False
-                    break
-            if valid_dw:
-                candidates["adversarial_density_weighted"] = evaluate_lopo_scalar_ruler(np.asarray(dw_scores, dtype=np.float64), lbs)
+    gap_info = assess_gap_stability(probes, higher_is_better)
+    patterns = summarize_change_patterns(probes, higher_is_better)
 
-    # Regularized fold-weighted ruler ONLY when M >= min_probes_for_fold_weights (default 4)
-    if len(probes) >= min_probes_fw:
-        candidates["regularized_fold_weighted"] = evaluate_lopo_fold_weighted_ruler(
-            fold_matrix, lbs, l2_reg=l2_reg, min_w=min_w
-        )
-
-    # Select winner strictly by LOPO quality: prefer higher concordance/Kendall tau, then lowest LOPO RMSE.
-    # Conservative tie-breaker: only beat `uniform_oof` if LOPO RMSE strictly improves by >= 5% AND concordance >= uniform!
-    base_c = candidates["uniform_oof"]
-    best_name = "uniform_oof"
-    best_c = base_c
-    for cname, cdata in candidates.items():
-        if cname == "uniform_oof":
-            continue
-        better_order = cdata["concordance_rate"] >= best_c["concordance_rate"] - 1e-9
-        tighter_rmse = cdata["lopo_residual_rmse"] < best_c["lopo_residual_rmse"] * 0.95
-        strictly_better_order = cdata["concordance_rate"] > best_c["concordance_rate"] + 0.05 and cdata["lopo_residual_rmse"] <= best_c["lopo_residual_rmse"] * 1.05
-        if (better_order and tighter_rmse) or strictly_better_order:
-            best_name = cname
-            best_c = cdata
-
-    slope_abs = max(abs(float(best_c["slope"])), 1e-6)
-    min_transfer_cv_gain = float(noise_mult * float(best_c["lopo_residual_rmse"]) / slope_abs)
+    guidance_parts = [f"基于 {len(probes)} 次历史线上探针，本地与线上方向「{alignment_grade}」（{overall_kt['concordant_pairs']}/{overall_kt['n_pairs']} 对同向），{gap_info['grade']}。"]
+    if watch_folds and len(watch_folds) < len(fold_keys):
+        guidance_parts.append(f"重点盯紧第 {', '.join(watch_folds)} 折（与历史线上最同频），后续优化绝不能让这几折掉分。")
+    elif watch_folds:
+        guidance_parts.append("各折与线上都保持高度同向，继续坚持全折稳步不劣化即可。")
+    if patterns["risky_patterns"]:
+        guidance_parts.append(f"历史高危雷区：{'；'.join(patterns['risky_patterns'])}。")
 
     payload = {
         "timestamp_utc": now_iso,
         "status": "CALIBRATED",
+        "mode": "qualitative",
         "n_probes": len(probes),
         "probe_exp_ids": [p["exp_id"] for p in probes],
-        "active_ruler": best_name,
-        "fold_keys": fold_keys,
-        "lcb_lambda": lcb_lambda,
-        "fold_weights": best_c.get("fold_weights"),
-        "lopo_residual_rmse": best_c["lopo_residual_rmse"],
-        "concordance_rate": best_c["concordance_rate"],
-        "kendall_tau": best_c["kendall_tau"],
-        "spearman_rho": best_c["spearman_rho"],
-        "slope": best_c["slope"],
-        "intercept": best_c["intercept"],
-        "min_transferable_cv_gain": round(min_transfer_cv_gain, 6),
-        "uniform_baseline_lopo_rmse": base_c["lopo_residual_rmse"],
-        "uniform_baseline_concordance": base_c["concordance_rate"],
-        "all_candidates": candidates,
+        "alignment_grade": alignment_grade,
+        "overall_concordance_rate": overall_conc,
+        "overall_concordant_pairs": overall_kt["concordant_pairs"],
+        "overall_n_pairs": overall_kt["n_pairs"],
+        "watch_folds": watch_folds,
+        "fold_alignment": fold_alignment,
+        "gap_stability": gap_info,
+        "change_patterns": patterns,
+        "qualitative_guidance": " ".join(guidance_parts),
     }
     cio.save_json(out_path, payload)
     return payload
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Calibrate or inspect Probe-Calibrated Tight Local Ruler")
+    parser = argparse.ArgumentParser(description="生成或查看基于历史线上提交的定性参考标尺")
     parser.add_argument("--comp-dir", required=True)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--calibrate", action="store_true")

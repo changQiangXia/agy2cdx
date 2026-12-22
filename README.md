@@ -56,9 +56,9 @@
    - **不劣化硬门禁（每轮强制）**：严禁“拆东墙补西墙”——同时卡死 **最差折不劣化（`worst_fold_delta`）**、**5 分位预测切片不劣化（`Q1..Q5`）** 与 **Bootstrap 下行风险上限（`p_degrade ≤ 2.5%`）**；若某改动均值涨但局部劣化，强制凸阻尼衰减或回滚。
    - **微创手术门禁（`--surgical-mode`）**：自加模块与冲突行后处理必须克制、细腻、单变量——只动极少数高置信冲突行（默认 `modification_rate ≤ 5%`、外科胜率 `surgical_precision ≥ 70%`、Test/OOF 触发比例一致），**宁可少翻绝不误伤**。
    - 剥离所有公开魔法常数，所有参数走 **粗扫 → Nested CV 精搜 → ±5%/±10% 平台期与跨折方差检 → Leave-One-Out 消融** + Paired Bootstrap 95% CI（含 `--looks` Bonferroni 校正）+ 样本量 `≥ 5000` 自动切出 **10% 只读终审锁箱（Lockbox，毕业前仅开箱一次）**。
-4. **线上探针紧致本地标尺（`lb_ruler.py`）**：
-   - 当已积累 `≥ 3` 次用户批准的线上提交 LB 记录后，将其视为探针，严格通过 **Leave-One-Probe-Out (LOPO) 交叉验证**（对比 `uniform_oof`、`mean_fold`、方差惩罚 LCB、对抗验证密度加权与强 L2 正则化分折加权，防反过拟合探针）在本地校准出最紧致的标尺 `state/lb_ruler.json` 与线上迁移噪声门槛 `min_transferable_cv_gain`；
-   - 校准生效后，`evaluate.py` 强制**双标尺一致门禁**——候选模型必须同时在主 CV 与紧致标尺上提升，尽可能保证本地提升能真实转化为线上提分。
+4. **线上探针定性参考标尺（`lb_ruler.py`，定性而不硬拟合）**：
+   - 当已积累 `≥ 3` 次用户批准的线上提交 LB 记录后，不搞脆弱的定量回归或硬拟合权重，而是将其作为**定性探针**自动归纳四项实战规律：① 本地与线上方向一致度评级（高度一致 / 大体一致 / 存在分歧）；② 与历史线上最同频的**重点参考折（`watch_folds`）**；③ 本地与线上分差走势（稳定 vs 扩大预警）；④ 哪类改动历史上线上真有效、哪类易翻车；
+   - 后续评估自动盯着 `watch_folds` 不掉分，并在中文审批单里给出直白的定性参考结论。
 5. **提交防超时、`< 1 MB` 代码体积、混沌压测与权重清单锁（`runtime_budget_check.py` + `kernel_chaos_test.py` + `manifest_lock.py`）**：
    - **Kaggle 官方 `< 1 MB` 代码硬红线**：制作候选提交内核时严禁把权重、大字典/查表或 Notebook 输出塞进代码里（产物一律外挂私有 Kaggle Dataset 并清空 cell outputs），任何文件或 `submission_kernel/` 总大小 `≥ 1,048,576 bytes` 直接在毕业门禁与 `submit_kaggle.sh` 双重拦截；
    - **私有 Dataset SHA-256 产物清单锁（`manifest_lock.py`）**：生成 `< 2 KB` 的 `artifact_manifest.json` + 启动自检助手 `_verify_manifest.py`，彻底杜绝“改了本地权重忘了更新 Kaggle Dataset 版本、线上静默跑旧权重”的灾难；

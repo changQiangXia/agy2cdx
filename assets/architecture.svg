@@ -157,7 +157,7 @@
   <text x="614" y="446" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">verify_exp.py</tspan>：推理一致 <tspan class="mono code" fill="#6EE7B7">&lt;1e-5</tspan> · KS 分布检 · 锁箱扫描</text>
   <text x="614" y="471" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">param_sweep.py</tspan>：粗扫 → Nested → 平台期 → LOO 消融</text>
   <text x="614" y="496" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">evaluate.py</tspan>：Bootstrap + 不劣化折/切片 + 微创外科胜率</text>
-  <text x="614" y="521" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">lb_ruler.py</tspan>：线上探针 LOPO 校准紧致标尺（双标尺一致）</text>
+  <text x="614" y="521" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">lb_ruler.py</tspan>：线上探针定性标尺（方向一致 · 重点参考折）</text>
   <text x="614" y="546" class="sans body">•  <tspan class="mono code" fill="#6EE7B7">runtime_budget &amp; graduation</tspan>：防超时 ≤70% · 代码 &lt;1MB · 7 门</text>
 
   <!-- Down Arrows into Bottom Guardrail & Approval Bar -->
