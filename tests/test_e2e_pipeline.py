@@ -2405,46 +2405,55 @@ def test_tunnel_protection_and_safe_download(tmp_root: pathlib.Path) -> None:
         assert r.returncode == 0, r.stderr
         return json.loads(r.stdout)
 
-    # 1. Tunnel-choking anti-patterns MUST be DENIED with clear remediation!
+    # 1. ONLY extreme shared-tunnel multi-stream storms MUST be DENIED!
     bad_cmds = [
         "HF_HUB_ENABLE_HF_TRANSFER=1 huggingface-cli download meta-llama/Llama-3-8B",
-        "aria2c -x 16 -s 16 https://example.com/weights.safetensors",
-        "aria2c -x 4 -s 4 https://example.com/weights.safetensors",  # missing rate limit!
-        "cat kernels.txt | xargs -P 8 -I{} python3 kernel_read.py {}",
-        "curl -L -o data.zip https://example.com/big_data.zip",  # large archive without --limit-rate
-        "wget https://example.com/model.safetensors",  # large weights without --limit-rate
-        "curl --limit-rate 15M -o a.bin url1 & curl --limit-rate 15M -o b.bin url2 & wait",  # concurrent bulk downloads
+        "aria2c -x 16 -s 16 https://example.com/weights.safetensors",  # >= 12 conns with NO rate limit on shared tunnel!
+        "cat kernels.txt | xargs -P 8 -I{} python3 kernel_read.py {}",  # extreme crawler storm
+        "curl --limit-rate 40M -o a.bin url1 & curl --limit-rate 40M -o b.bin url2 & wait",  # concurrent bulk downloads
     ]
     for cmd in bad_cmds:
         res = check_cmd(cmd)
-        assert res["decision"] == "deny", f"Expected deny for tunnel-choking cmd '{cmd}', got {res}"
+        assert res["decision"] == "deny", f"Expected deny for extreme tunnel-choking cmd '{cmd}', got {res}"
         assert "TUNNEL GUARD" in res.get("reason", ""), res
 
-    # 2. Properly throttled downloads, safe_download.sh, small API curls, and explicit bypass MUST be ALLOWED!
+    # 2. KAccelerator, isolated data-plane (full speed!), moderate aria2c, normal single curl/wget, and safe_download.sh MUST ALL BE ALLOWED!
     good_cmds = [
-        "curl -s https://api.github.com/repos/changQiangXia/agy2cdx",  # tiny API check
-        "curl -fL -sS --limit-rate 15M -o data.zip https://example.com/big_data.zip",
-        "wget -c -nv --limit-rate=15m https://example.com/model.safetensors",
-        "aria2c --max-overall-download-limit=15M -x 4 -s 4 -j 2 https://example.com/weights.safetensors",
-        "cat kernels.txt | xargs -P 2 -I{} python3 kernel_read.py {}",
-        f"bash {SCRIPTS_DIR}/safe_download.sh --url https://example.com/model.safetensors --out /tmp/m.safetensors",
-        "AGY2CDX_ALLOW_UNLIMITED_DL=1 wget https://hf-mirror.com/model.safetensors",
+        "bash /root/.gemini/config/skills/kaggle-download-accelerator/scripts/parallel_range_download.sh url out 16",
+        "python3 fetch_kernel_output_version.py user/kernel -o out/",
+        "env -u http_proxy -u https_proxy -u ALL_PROXY aria2c -x 16 -s 16 https://example.com/weights.safetensors",
+        "env -u http_proxy -u https_proxy -u ALL_PROXY HF_HUB_ENABLE_HF_TRANSFER=1 huggingface-cli download meta-llama/Llama-3-8B",
+        "aria2c --max-overall-download-limit=40M -x 8 -s 8 -j 2 https://example.com/weights.safetensors",
+        "curl -s https://api.github.com/repos/changQiangXia/agy2cdx",
+        "wget -c -nv https://example.com/model.safetensors",
+        "cat kernels.txt | xargs -P 3 -I{} python3 kernel_read.py {}",
+        f"bash {SCRIPTS_DIR}/safe_download.sh --url https://example.com/model.safetensors --out /tmp/m.safetensors --bypass-proxy",
     ]
     for cmd in good_cmds:
         res = check_cmd(cmd)
-        assert res["decision"] == "allow", f"Expected allow for safe cmd '{cmd}', got {res}"
+        assert res["decision"] == "allow", f"Expected allow for balanced/isolated cmd '{cmd}', got {res}"
 
-    # 3. Verify safe_download.sh clamps --max-conn 16 -> 4, disables hf_transfer, and supports --bypass-proxy / --data-proxy
-    r_sd = run([
+    # 3. Verify safe_download.sh runs UNTHROTTLED (rate=0, max_conn=16) when --bypass-proxy is set,
+    #    and applies gentle headroom (rate=40M, max_conn=8) ONLY when sharing AGY's tunnel!
+    r_iso = run([
         "bash", str(SCRIPTS_DIR / "safe_download.sh"),
         "--url", "https://example.com/weights.safetensors",
         "--out", str(tmp_root / "w.safetensors"),
-        "--tool", "curl", "--rate", "12M", "--max-conn", "16", "--bypass-proxy", "--dry-run",
+        "--tool", "aria2c", "--bypass-proxy", "--dry-run",
     ])
-    assert r_sd.returncode == 0, r_sd.stderr
-    sd = json.loads(r_sd.stdout)
-    assert sd["max_conn"] == 4 and sd["rate_limit"] == "12M" and sd["bypass_proxy"] is True and sd["hf_transfer_disabled"] is True
-    assert "--limit-rate 12M" in sd["command"]
+    assert r_iso.returncode == 0, r_iso.stderr
+    iso = json.loads(r_iso.stdout)
+    assert iso["isolated_data_plane"] is True and iso["rate_limit"] == "0" and iso["max_conn"] == 16
+
+    r_sh = run([
+        "bash", str(SCRIPTS_DIR / "safe_download.sh"),
+        "--url", "https://example.com/weights.safetensors",
+        "--out", str(tmp_root / "w2.safetensors"),
+        "--tool", "aria2c", "--max-conn", "16", "--dry-run",
+    ])
+    assert r_sh.returncode == 0, r_sh.stderr
+    sh = json.loads(r_sh.stdout)
+    assert sh["isolated_data_plane"] is False and sh["rate_limit"] == "40M" and sh["max_conn"] == 8 and sh["hf_transfer_disabled"] is True
     print("  -> PASS")
 
 

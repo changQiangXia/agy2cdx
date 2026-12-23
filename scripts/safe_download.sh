@@ -5,20 +5,25 @@
 # SSH/proxy tunnel buffers and causing TCP Head-of-Line (HoL) blocking that
 # freezes or disconnects remote AGY on AutoDL.
 #
-# Protections built-in:
-#   1. Single-flight lock (only ONE bulk download runs at a time).
-#   2. Strict rate limiting (`--rate`, default 15M) and low connection caps (`-x <= 4 -s <= 4 -j <= 2`).
-#   3. Disables `HF_HUB_ENABLE_HF_TRANSFER=0` (prevents Rust multi-stream tunnel saturation).
-#   4. Optional control/data plane separation (`--bypass-proxy` or `--data-proxy URL`).
-#   5. Quiet / low-chatter output (prevents `\r` progress-bar floods from clogging RPC stdout).
+# Protections built-in (Tunnel-Aware — never neuters KAccelerator!):
+#   1. Data/Control Plane Separation FIRST: when `--bypass-proxy` or `--data-proxy URL`
+#      is used, runs UNTHROTTLED at full speed (rate=0, up to 16 connections) since
+#      bulk bytes do NOT share AGY's control tunnel!
+#   2. Gentle Shared-Tunnel Headroom: ONLY when sharing AGY's tunnel, applies a
+#      sensible ceiling (`--rate`, default 40M; `--max-conn`, default 8) so downloads
+#      stay fast while keeping 20%-30% buffer headroom for AGY's RPC stream.
+#   3. Single-flight lock (only ONE bulk download runs at a time).
+#   4. Disables `HF_HUB_ENABLE_HF_TRANSFER=0` on shared tunnels.
+#   5. Quiet / low-chatter output (prevents `\r` progress-bar floods).
 #
 # Usage:
-#   Direct URL download:
-#     bash scripts/safe_download.sh --url URL --out PATH [--tool auto|aria2c|curl|wget] \
-#         [--rate 15M] [--max-conn 4] [--bypass-proxy | --data-proxy URL] [--dry-run]
-#   Wrap any download/crawl CLI (e.g. kaggle / huggingface-cli / KAccelerator):
-#     bash scripts/safe_download.sh --cmd "kaggle competitions download -c slug -p data/" \
-#         [--rate 15M] [--bypass-proxy | --data-proxy URL] [--log logs/dl.log] [--dry-run]
+#   Direct URL download (isolated data plane -> full speed!):
+#     bash scripts/safe_download.sh --url URL --out PATH --bypass-proxy
+#   Direct URL download (shared tunnel -> gentle 40M / 8-conn headroom):
+#     bash scripts/safe_download.sh --url URL --out PATH [--rate 40M] [--max-conn 8]
+#   Wrap KAccelerator / kaggle / huggingface-cli:
+#     bash scripts/safe_download.sh --cmd "python3 .../fetch_kernel_output_version.py ..." \
+#         [--bypass-proxy | --data-proxy URL] [--log logs/dl.log] [--dry-run]
 
 set -euo pipefail
 
@@ -27,8 +32,8 @@ URL=""
 OUT_PATH=""
 WRAP_CMD=""
 TOOL="auto"
-RATE="${AGY2CDX_MAX_DL_RATE:-15M}"
-MAX_CONN="${AGY2CDX_MAX_DL_CONN:-4}"
+RATE=""
+MAX_CONN=""
 DATA_PROXY="${AGY2CDX_DATA_PROXY:-}"
 BYPASS_PROXY="${AGY2CDX_BYPASS_PROXY_FOR_DL:-0}"
 LOG_FILE=""
@@ -37,8 +42,6 @@ DRY_RUN=0
 if [[ -f "${REPO_ROOT}/config/codex.env" ]]; then
   # shellcheck disable=SC1091
   source "${REPO_ROOT}/config/codex.env"
-  RATE="${AGY2CDX_MAX_DL_RATE:-${RATE}}"
-  MAX_CONN="${AGY2CDX_MAX_DL_CONN:-${MAX_CONN}}"
   DATA_PROXY="${AGY2CDX_DATA_PROXY:-${DATA_PROXY}}"
   BYPASS_PROXY="${AGY2CDX_BYPASS_PROXY_FOR_DL:-${BYPASS_PROXY}}"
 fi
@@ -72,20 +75,49 @@ if [[ -n "${URL}" && -z "${OUT_PATH}" ]]; then
   exit 1
 fi
 
-# Clamp MAX_CONN safely to [1, 4] to protect tunnel buffers
-if [[ "${MAX_CONN}" -gt 4 ]]; then
-  MAX_CONN=4
+# Tunnel-aware defaults:
+# - Isolated data plane (--bypass-proxy or --data-proxy): full speed (rate=0 unlimited, up to 16 conns)!
+# - Shared AGY tunnel: gentle headroom (default 40M, <= 8 conns) so downloads stay fast without HoL blocking.
+ISOLATED_PLANE=0
+if [[ "${BYPASS_PROXY}" == "1" || -n "${DATA_PROXY}" ]]; then
+  ISOLATED_PLANE=1
+fi
+
+if [[ -z "${RATE}" ]]; then
+  if [[ "${ISOLATED_PLANE}" -eq 1 ]]; then
+    RATE="0"
+  else
+    RATE="${AGY2CDX_MAX_DL_RATE:-40M}"
+  fi
+fi
+
+if [[ -z "${MAX_CONN}" ]]; then
+  if [[ "${ISOLATED_PLANE}" -eq 1 ]]; then
+    MAX_CONN="${AGY2CDX_ISOLATED_DL_CONN:-16}"
+  else
+    MAX_CONN="${AGY2CDX_MAX_DL_CONN:-8}"
+  fi
+fi
+
+CONN_CAP=8
+if [[ "${ISOLATED_PLANE}" -eq 1 ]]; then
+  CONN_CAP=16
+fi
+if [[ "${MAX_CONN}" -gt "${CONN_CAP}" ]]; then
+  MAX_CONN="${CONN_CAP}"
 elif [[ "${MAX_CONN}" -lt 1 ]]; then
   MAX_CONN=1
 fi
 
 # Build data-plane proxy env array
 ENV_ARGS=(
-  "HF_HUB_ENABLE_HF_TRANSFER=0"
   "HF_HUB_DOWNLOAD_TIMEOUT=60"
   "AGY2CDX_MAX_DL_RATE=${RATE}"
   "AGY2CDX_MAX_DL_CONN=${MAX_CONN}"
 )
+if [[ "${ISOLATED_PLANE}" -eq 0 ]]; then
+  ENV_ARGS+=("HF_HUB_ENABLE_HF_TRANSFER=0")
+fi
 UNSET_ARGS=()
 if [[ "${BYPASS_PROXY}" == "1" ]]; then
   UNSET_ARGS+=(-u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY)
@@ -131,21 +163,19 @@ if [[ -n "${URL}" ]]; then
       )
       ;;
     curl)
-      RUN_ARR=(
-        curl -fL -C - -sS --show-error
-        --limit-rate "${RATE}"
-        --connect-timeout 20 --retry 3 --retry-delay 3
-        -o "${OUT_PATH}" "${URL}"
-      )
+      RUN_ARR=(curl -fL -C - -sS --show-error --connect-timeout 20 --retry 3 --retry-delay 3)
+      if [[ "${RATE}" != "0" ]]; then
+        RUN_ARR+=(--limit-rate "${RATE}")
+      fi
+      RUN_ARR+=(-o "${OUT_PATH}" "${URL}")
       ;;
     wget)
-      WGET_RATE="$(printf "%s" "${RATE}" | tr 'A-Z' 'a-z')"
-      RUN_ARR=(
-        wget -c -nv
-        --limit-rate="${WGET_RATE}"
-        --tries=3 --timeout=30
-        -O "${OUT_PATH}" "${URL}"
-      )
+      RUN_ARR=(wget -c -nv --tries=3 --timeout=30)
+      if [[ "${RATE}" != "0" ]]; then
+        WGET_RATE="$(printf "%s" "${RATE}" | tr 'A-Z' 'a-z')"
+        RUN_ARR+=(--limit-rate="${WGET_RATE}")
+      fi
+      RUN_ARR+=(-O "${OUT_PATH}" "${URL}")
       ;;
     *)
       echo "ERROR: Unsupported --tool '${TOOL}'" >&2
@@ -157,17 +187,19 @@ else
 fi
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
-  python3 - "${TOOL}" "${RATE}" "${MAX_CONN}" "${BYPASS_PROXY}" "${DATA_PROXY}" "${RUN_ARR[*]}" <<'PY'
+  python3 - "${TOOL}" "${RATE}" "${MAX_CONN}" "${BYPASS_PROXY}" "${DATA_PROXY}" "${ISOLATED_PLANE}" "${RUN_ARR[*]}" <<'PY'
 import json, sys
+isolated = sys.argv[6] == "1"
 print(json.dumps({
     "dry_run": True,
     "tool": sys.argv[1],
+    "isolated_data_plane": isolated,
     "rate_limit": sys.argv[2],
     "max_conn": int(sys.argv[3]),
     "bypass_proxy": sys.argv[4] == "1",
     "data_proxy": sys.argv[5],
-    "hf_transfer_disabled": True,
-    "command": sys.argv[6],
+    "hf_transfer_disabled": not isolated,
+    "command": sys.argv[7],
 }, indent=2, ensure_ascii=False))
 PY
   exit 0
