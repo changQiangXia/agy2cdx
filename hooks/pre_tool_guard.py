@@ -152,6 +152,7 @@ ALLOWED_LEDGER_SCRIPTS = (
     "init_competition.sh",
     "submit_kaggle.sh",
     "submit_lease.py",
+    "safe_download.sh",
     "promote_trick.py",
 )
 
@@ -686,6 +687,85 @@ def check_run_command(
                 "decision": "ask",
                 "reason": f"AGY2CDX SAFETY GUARD: Destructive shell command detected (matched `{pat}`); requires confirmation.",
             }
+
+    # 5. Tunnel Protection / Anti-TCP-HoL-Blocking Guard (prevents choking remote AGY on AutoDL)
+    # Can be explicitly bypassed only via AGY2CDX_ALLOW_UNLIMITED_DL=1 when on an isolated data-plane network.
+    if "AGY2CDX_ALLOW_UNLIMITED_DL=1" not in cmd:
+        hol_reason = check_tunnel_saturation(cmd)
+        if hol_reason is not None:
+            return {
+                "decision": "deny",
+                "reason": hol_reason,
+            }
+
+    return None
+
+
+LARGE_DOWNLOAD_EXT_RE = re.compile(
+    r"\.(?:zip|tar\.gz|tgz|tar|7z|rar|parquet|safetensors|bin|pt|pth|ckpt|gguf|onnx|whl)(?:[\"'?\s&]|$)",
+    flags=re.IGNORECASE,
+)
+
+
+def check_tunnel_saturation(cmd: str) -> Optional[str]:
+    """Block unmistakable high-concurrency / unthrottled download storms that saturate shared SSH/proxy tunnels."""
+    # Safe wrapper handles rate limits, single-flight lock, and proxy isolation cleanly
+    if re.search(r"\bsafe_download\.sh\b", cmd):
+        return None
+
+    # 1. Rust hf_transfer opens unbounded parallel streams that choke SSH/proxy tunnels immediately
+    if re.search(r"\bHF_HUB_ENABLE_HF_TRANSFER\s*=\s*(?:1|true)\b", cmd, flags=re.IGNORECASE):
+        return (
+            "AGY2CDX TUNNEL GUARD: `HF_HUB_ENABLE_HF_TRANSFER=1` opens unbounded parallel TCP streams that "
+            "saturate shared SSH/proxy tunnel buffers and freeze remote AGY (TCP HoL blocking). "
+            "Set `HF_HUB_ENABLE_HF_TRANSFER=0` and wrap via `scripts/safe_download.sh` (rate <= 15M, workers <= 2) "
+            "or offload large weight downloads to Colab Ultra."
+        )
+
+    # 2. Unthrottled or high-connection aria2c
+    if re.search(r"\baria2c\b", cmd):
+        high_conn = re.search(
+            r"(?:^|\s)(?:-x\s*(?:[5-9]|[1-9]\d+)|-s\s*(?:[5-9]|[1-9]\d+)|-j\s*(?:[4-9]|[1-9]\d+)"
+            r"|--max-connection-per-server(?:=|\s+)(?:[5-9]|[1-9]\d+)"
+            r"|--split(?:=|\s+)(?:[5-9]|[1-9]\d+)"
+            r"|--max-concurrent-downloads(?:=|\s+)(?:[4-9]|[1-9]\d+))\b",
+            cmd,
+        )
+        has_rate_limit = bool(re.search(r"--max-(?:overall-)?download-limit(?:=|\s+)\S+", cmd))
+        if high_conn or not has_rate_limit:
+            return (
+                "AGY2CDX TUNNEL GUARD: Unthrottled or high-concurrency `aria2c` detected (can choke remote AGY's "
+                "shared tunnel via TCP HoL blocking). Use `scripts/safe_download.sh --url ... --out ...` OR add "
+                "`--max-overall-download-limit=15M -x 4 -s 4 -j 2 --summary-interval=15`."
+            )
+
+    # 3. High-parallel xargs / GNU parallel download or Kaggle crawler storm (-P >= 4 or -j >= 4)
+    if re.search(r"\b(?:xargs[^\n;|&]*-P\s*(?:[4-9]|[1-9]\d+)|parallel[^\n;|&]*-j\s*(?:[4-9]|[1-9]\d+))", cmd):
+        if re.search(r"\b(?:curl|wget|aria2c|kaggle|kernel_read|kernel_ingest|fetch_kernel|huggingface-cli|hf_hub)\b", cmd, flags=re.IGNORECASE):
+            return (
+                "AGY2CDX TUNNEL GUARD: High-parallel download/crawler storm (`xargs -P >= 4` / `parallel -j >= 4`) "
+                "can saturate shared tunnel buffers and stall AGY. Cap concurrency to `-P 2` with rate limits and 0.5-1.5s pacing."
+            )
+
+    # 4. Direct unthrottled curl/wget on obvious large model weights / archives
+    if re.search(r"\b(?:curl|wget)\b", cmd) and LARGE_DOWNLOAD_EXT_RE.search(cmd):
+        if not re.search(r"--limit-rate(?:=|\s+)\S+", cmd):
+            return (
+                "AGY2CDX TUNNEL GUARD: Unthrottled `curl`/`wget` download of a large weight/archive file detected. "
+                "Add `--limit-rate 15M` (or use `scripts/safe_download.sh`) to leave control-plane headroom for remote AGY."
+            )
+
+    # 5. Multiple concurrent background bulk downloads launched in one shell command (`dl1 & dl2 &`)
+    bg_dl_hits = re.findall(
+        r"\b(?:curl|wget|aria2c|huggingface-cli\s+download|kaggle\s+(?:competitions|datasets)\s+download)\b[^\n;&]*&(?![&>])",
+        cmd,
+        flags=re.IGNORECASE,
+    )
+    if len(bg_dl_hits) >= 2:
+        return (
+            "AGY2CDX TUNNEL GUARD: Launching multiple concurrent background downloads (`& ... &`) saturates "
+            "shared tunnel buffers. Serialize bulk downloads (at most 1 at a time) via `scripts/safe_download.sh`."
+        )
 
     return None
 

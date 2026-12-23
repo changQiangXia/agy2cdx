@@ -12,6 +12,7 @@
   - Ingest & query discussions/writeups: `discussion_ingest.py`, `discussion_query.py`, `discussion_read.py`, `fetch_leaderboard_writeups.py`
   - Check remaining daily slots before proposing submit: `submission_quota.py`, `submission_history.py`
 - **Hard Guardrail**: NEVER invoke `submit_kernel.py` or `upload_dataset.py` autonomously; `PreToolUse` Hook enforces `force_ask`, and `submit_kaggle.sh` wraps submission cleanly once the user commands it.
+- **Anti-Tunnel-Choking Pacing Rule**: Batch public notebook/discussion ingestion in small slices (`5–10` items per batch, concurrency `<= 2`, `0.5s–1.5s` pacing); NEVER wrap `kernel_read.py` or `kernel_ingest.py` in `xargs -P 4+` or high-worker thread pools that saturate AutoDL's shared tunnel!
 
 ## 2. `kaggle-score-climb` (`changQiangXia/KExperienceSkill`) — 264-Case History & Stats
 - **Used in**: Phase 0 (structural analogies & improvement plan), Phase 2/3 (metric-specific ideas & LB noise calibration), Phase 4 (extra CSV guard).
@@ -29,6 +30,10 @@
   - Public kernel output / checkpoints (for Zero-Training OOF Reconstruction!): `python scripts/fetch_kernel_output_version.py ...`
   - Large Kaggle dataset files: `python scripts/kaggle_signed_url.py ...` + `bash scripts/parallel_range_download.sh ...` or `python scripts/fetch_kaggle_file.py ...`
   - Verify checksums/archives (`unzip -t` / load `.npy`/`.pt`) before treating any download as complete.
+  - **CRITICAL Anti-TCP-HoL-Blocking Rule (AutoDL Remote AGY)**: NEVER run unthrottled high-thread downloads (`aria2c -x 16`, `parallel_range_download.sh` with `> 4` streams, or `HF_HUB_ENABLE_HF_TRANSFER=1`) through the same SSH/proxy tunnel as AGY! Always:
+    1. Wrap via `bash scripts/safe_download.sh` (enforces single-flight lock, `--rate 15M`, `<= 4` connections, `HF_HUB_ENABLE_HF_TRANSFER=0`, quiet logging), OR pass explicit rate limit & `<= 4` connections;
+    2. Separate data plane from control plane (`--bypass-proxy` for direct domestic mirrors like `hf-mirror.com` or `--data-proxy` via `AGY2CDX_DATA_PROXY` in `config/codex.env`);
+    3. For multi-GB model weights needed only for zero-train OOF inference, download & run directly on **Colab Ultra (`hybrid-compute-autodl-colab`)** so only lightweight `.npy` files transfer back to AutoDL!
 
 ## 4. `agentic-kaggle-skill` (`changQiangXia/KSkills`) — Kaggle Native & Code Competition Ops
 - **Used in**: Phase 0 (classify `classic_csv` vs `code_notebook`, rules/compliance check), Phase 4 (`code_notebook` offline consumer kernel construction & hidden-test debugging).

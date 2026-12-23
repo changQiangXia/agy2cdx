@@ -110,6 +110,7 @@ HARD RULES (VIOLATION = AUTOMATIC REJECTION):
 8. Implement the exact test inference/post-processing parity check: pass a validation fold subset through the exact test inference function and save `parity_val_pred.npy` + `parity_val_indices.npy`.
 9. Run the smoke test first, then the full Nested CV run, and write `run_summary.json` inside the experiment directory.
 10. Report ONLY raw facts and file paths — no optimistic spin.
+11. TUNNEL PROTECTION (ANTI-TCP-HoL-BLOCKING ON AUTODL): NEVER run unthrottled or high-concurrency downloads/crawlers that saturate shared SSH/proxy tunnel buffers and freeze remote AGY! Always keep `HF_HUB_ENABLE_HF_TRANSFER=0`, cap download rate (`<= 15M`, e.g. `--limit-rate 15M` / `--max-overall-download-limit=15M -x 4 -s 4 -j 2` or `bash scripts/safe_download.sh`), serialize bulk downloads (max 1 at a time), cap Kaggle notebook/API crawlers to concurrency `<= 2` with `0.5-1.5s` pacing, and silence high-frequency progress-bar stdout floods.
 
 PROMPT
   if [[ -n "${SCOPED_CTX}" ]]; then
@@ -170,6 +171,8 @@ EXTRA_ARR=(${CODEX_EXTRA_ARGS})
 set +e
 env -u KAGGLE_API_TOKEN -u KAGGLE_KEY -u KAGGLE_USERNAME \
   KAGGLE_CONFIG_DIR="${EMPTY_KAGGLE_DIR}" \
+  HF_HUB_ENABLE_HF_TRANSFER=0 \
+  AGY2CDX_MAX_DL_RATE="${AGY2CDX_MAX_DL_RATE:-15M}" \
   PATH="${SHIM_DIR}:${PATH}" \
   "${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"}" "${CODEX_BIN}" exec \
     --cd "${COMP_DIR}" \

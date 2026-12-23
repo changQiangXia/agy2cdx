@@ -2391,6 +2391,63 @@ def test_full_pipeline_fixed_seed_ab(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_tunnel_protection_and_safe_download(tmp_root: pathlib.Path) -> None:
+    print("[TEST 23] AutoDL Shared-Tunnel Anti-TCP-HoL-Blocking Guard & safe_download.sh...")
+    guard = [sys.executable, str(HOOKS_DIR / "pre_tool_guard.py")]
+
+    def check_cmd(cmd: str) -> dict:
+        payload = {
+            "toolCall": {"id": "dl1", "name": "run_command", "args": {"CommandLine": cmd}},
+            "cwd": str(tmp_root),
+            "workspacePaths": [str(tmp_root)],
+        }
+        r = run(guard, stdin_text=json.dumps(payload))
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    # 1. Tunnel-choking anti-patterns MUST be DENIED with clear remediation!
+    bad_cmds = [
+        "HF_HUB_ENABLE_HF_TRANSFER=1 huggingface-cli download meta-llama/Llama-3-8B",
+        "aria2c -x 16 -s 16 https://example.com/weights.safetensors",
+        "aria2c -x 4 -s 4 https://example.com/weights.safetensors",  # missing rate limit!
+        "cat kernels.txt | xargs -P 8 -I{} python3 kernel_read.py {}",
+        "curl -L -o data.zip https://example.com/big_data.zip",  # large archive without --limit-rate
+        "wget https://example.com/model.safetensors",  # large weights without --limit-rate
+        "curl --limit-rate 15M -o a.bin url1 & curl --limit-rate 15M -o b.bin url2 & wait",  # concurrent bulk downloads
+    ]
+    for cmd in bad_cmds:
+        res = check_cmd(cmd)
+        assert res["decision"] == "deny", f"Expected deny for tunnel-choking cmd '{cmd}', got {res}"
+        assert "TUNNEL GUARD" in res.get("reason", ""), res
+
+    # 2. Properly throttled downloads, safe_download.sh, small API curls, and explicit bypass MUST be ALLOWED!
+    good_cmds = [
+        "curl -s https://api.github.com/repos/changQiangXia/agy2cdx",  # tiny API check
+        "curl -fL -sS --limit-rate 15M -o data.zip https://example.com/big_data.zip",
+        "wget -c -nv --limit-rate=15m https://example.com/model.safetensors",
+        "aria2c --max-overall-download-limit=15M -x 4 -s 4 -j 2 https://example.com/weights.safetensors",
+        "cat kernels.txt | xargs -P 2 -I{} python3 kernel_read.py {}",
+        f"bash {SCRIPTS_DIR}/safe_download.sh --url https://example.com/model.safetensors --out /tmp/m.safetensors",
+        "AGY2CDX_ALLOW_UNLIMITED_DL=1 wget https://hf-mirror.com/model.safetensors",
+    ]
+    for cmd in good_cmds:
+        res = check_cmd(cmd)
+        assert res["decision"] == "allow", f"Expected allow for safe cmd '{cmd}', got {res}"
+
+    # 3. Verify safe_download.sh clamps --max-conn 16 -> 4, disables hf_transfer, and supports --bypass-proxy / --data-proxy
+    r_sd = run([
+        "bash", str(SCRIPTS_DIR / "safe_download.sh"),
+        "--url", "https://example.com/weights.safetensors",
+        "--out", str(tmp_root / "w.safetensors"),
+        "--tool", "curl", "--rate", "12M", "--max-conn", "16", "--bypass-proxy", "--dry-run",
+    ])
+    assert r_sd.returncode == 0, r_sd.stderr
+    sd = json.loads(r_sd.stdout)
+    assert sd["max_conn"] == 4 and sd["rate_limit"] == "12M" and sd["bypass_proxy"] is True and sd["hf_transfer_disabled"] is True
+    assert "--limit-rate 12M" in sd["command"]
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -2426,8 +2483,9 @@ def main() -> int:
         test_3x_to_x_arena_tournament_and_multi_finalist_graduation(tmp_root)
         test_overnight_submission_lease_and_anti_bypass(tmp_root)
         test_full_pipeline_fixed_seed_ab(tmp_root)
+        test_tunnel_protection_and_safe_download(tmp_root)
 
-    print("\nALL 22 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 23 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

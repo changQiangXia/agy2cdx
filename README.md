@@ -71,7 +71,10 @@
    - **极简统一入口（`gate_exp.py`）**：日常单轮迭代一条命令串联范围守卫 + 验真 + 评估 + 每 5 轮自动刷新上下文交接快照（`state/handoff_snapshot.md`），同时保留底层细粒度脚本随时单调。
    - **谱系防钻牛角尖 + 搁置分支回溯 + 精准记忆注入（`handoff_snapshot.py`）**：记录每轮 `parent_exp_id` 与 `action_tag`，连续 3 轮同类型失败给出温和转向提醒（不硬卡死）；支持搁置分支归档回溯；每次派发 Codex 自动注入“父节点 + 兄弟尝试 + 定性标尺 + 负向踩坑黑名单（`registry/lessons_negative.md`）”。
    - **可选业务切片守卫 + Phase 0 辅助数据盘点 + 跑前防泄漏门禁**：按需支持 `slice_cols`（对应可选 `watch_slices` 重点业务切片，无则自动跳过）；Phase 0 跑 `data_inventory.py` 防止漏看比赛附带辅助表；仅在触及特征/训练管线时启用 `audit_codex.sh --mode pre_exec_leakage` 在烧卡前提前抓泄漏（纯后处理零额外步骤）。
-7. **可迁移 `tricks_vault/`（纯净空库起步）**：
+7. **AutoDL 共享隧道保护与防 TCP 队头阻塞（`safe_download.sh` + `PreToolUse` 硬拦截）**：
+   - 专治终端大文件下载/并发爬虫打满共享隧道缓冲区、把远程 AGY 自己“憋死”的问题：`PreToolUse` 硬拦 `HF_HUB_ENABLE_HF_TRANSFER=1`、无限速/高并发 `aria2c`（`-x/-s ≥ 5`）、无限速拉大权重/压缩包、`xargs -P ≥ 4` 并发爬虫与多路后台并发下载；
+   - 提供 `scripts/safe_download.sh`（全局单任务串行锁、默认限速 `15M` 预留控制面带宽、`≤ 4` 连接、静音防进度条刷屏、支持 `--bypass-proxy` / `--data-proxy` 控制面与数据面分离）；Codex 执行环境同步强制 `HF_HUB_ENABLE_HF_TRANSFER=0` 与低并发爬虫规范；超大权重推理优先分流 Colab Ultra 仅回传轻量 `.npy`。
+8. **可迁移 `tricks_vault/`（纯净空库起步）**：
    - 零预置水货模块；只有实战跑出真提升、通过平台期检验与 Codex 红队 `AUDIT_PASS` 的 trick，才能经由 `scripts/promote_trick.py` 沉淀入库（只存搜索空间，不存死参数），供未来新比赛反复复用。
 
 ---
