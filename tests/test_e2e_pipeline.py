@@ -2457,6 +2457,71 @@ def test_tunnel_protection_and_safe_download(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_parallel_wait_time_brainstorm_codex(tmp_root: pathlib.Path) -> None:
+    print("[TEST 24] Parallel Wait-Time AGY x Codex Brainstorm (brainstorm_codex.sh & extractor)...")
+    comp_dir = tmp_root / "brainstorm_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "brainstorm-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    # Populate negative pitfall blacklist + error analysis report
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "handoff_snapshot.py"),
+        "--comp-dir", str(comp_dir), "--add-negative", "不要对长尾高值样本做硬截断（历史线上掉分）",
+    ]).returncode == 0
+    ea_path = comp_dir / "analysis" / "error_diag_latest.md"
+    ea_path.parent.mkdir(parents=True, exist_ok=True)
+    ea_path.write_text("# CPU Error Analysis\nTop 5% residuals cluster in tail bucket Q5.\n", encoding="utf-8")
+
+    out_json = comp_dir / "state" / "brainstorm_latest.json"
+    r_bs = run([
+        "bash", str(SCRIPTS_DIR / "brainstorm_codex.sh"),
+        "--comp-dir", str(comp_dir),
+        "--running-job", "Colab Ultra L4 5-fold DeBERTa-v3-large training (ETA 2.5h)",
+        "--error-analysis", str(ea_path),
+        "--out", str(out_json),
+        "--dry-run",
+    ])
+    assert r_bs.returncode == 0, f"brainstorm_codex.sh dry-run failed: {r_bs.stdout}\n{r_bs.stderr}"
+    bs = json.loads(out_json.read_text(encoding="utf-8"))
+    assert bs["prompt_has_negative_lessons"] is True and bs["prompt_has_running_job"] is True
+    assert len(bs["orthogonal_ideas"]) >= 1
+    prompt_txt = (comp_dir / "state" / "brainstorm_prompt_latest.md").read_text(encoding="utf-8")
+    assert "不要对长尾高值样本做硬截断" in prompt_txt and "Top 5% residuals cluster in tail bucket Q5" in prompt_txt
+    md_summary = comp_dir / "state" / "parallel_ideas_latest.md"
+    assert md_summary.exists() and "等待期并行构思备选方案" in md_summary.read_text(encoding="utf-8")
+
+    # Verify extract_codex_json.py --mode brainstorm parses DeepSeek <think> output cleanly
+    raw_bs = tmp_root / "raw_brainstorm.txt"
+    raw_bs.write_text(
+        "<think>Thinking about orthogonal ideas {not json}...</think>\n"
+        "```json\n"
+        '{"running_job": "DeBERTa 5-fold", "orthogonal_ideas": [{"idea_id": "i1", "action_tag": "calibration", '
+        '"parent_exp_id": "exp_001", "hypothesis": "Nested isotonic/logit calibration", '
+        '"expected_gain_regime": "micro_safe_gain", "compute_tier": "cpu_minutes", "leakage_risk": "LOW", '
+        '"zero_magic_param_space": "temp grid", "why_not_duplicate_of_failed_or_running": "CPU-only orthogonal", '
+        '"exact_implementation_outline": "Fit inside K-1 folds"}], '
+        '"shelved_reopen_recommendation": "none", "error_analysis_gaps_to_check": ["Q5 tail"], '
+        '"summary": "建议并行验证 CPU 校准分支"}\n'
+        "```\n",
+        encoding="utf-8",
+    )
+    ext_bs = tmp_root / "ext_brainstorm.json"
+    r_ext = run([
+        sys.executable, str(SCRIPTS_DIR / "extract_codex_json.py"),
+        "--raw", str(raw_bs), "--out", str(ext_bs), "--mode", "brainstorm",
+    ])
+    assert r_ext.returncode == 0, r_ext.stderr
+    ext_obj = json.loads(ext_bs.read_text(encoding="utf-8"))
+    assert len(ext_obj["orthogonal_ideas"]) == 1 and "CPU 校准" in ext_obj["summary"]
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -2493,8 +2558,9 @@ def main() -> int:
         test_overnight_submission_lease_and_anti_bypass(tmp_root)
         test_full_pipeline_fixed_seed_ab(tmp_root)
         test_tunnel_protection_and_safe_download(tmp_root)
+        test_parallel_wait_time_brainstorm_codex(tmp_root)
 
-    print("\nALL 23 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 24 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

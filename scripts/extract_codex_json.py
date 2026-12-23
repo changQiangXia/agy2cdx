@@ -33,6 +33,7 @@ REQUIRED_KEYS_BY_MODE = {
     "suspicious_jump": {"exp_id", "verdict", "high_severity_count"},
     "pipeline_change": {"exp_id", "verdict", "high_severity_count"},
     "final_graduation": {"exp_id", "verdict", "high_severity_count"},
+    "brainstorm": {"orthogonal_ideas", "summary"},
     "smoke_test": {"smoke_ok"},
 }
 
@@ -77,6 +78,9 @@ def matches_mode_schema(obj: Dict[str, Any], mode: str) -> bool:
             return False
     elif mode in ("pre_exec_leakage", "suspicious_jump", "pipeline_change", "final_graduation"):
         if obj.get("verdict") not in ("AUDIT_PASS", "AUDIT_FAIL", "AUDIT_NEEDS_TEST"):
+            return False
+    elif mode == "brainstorm":
+        if not isinstance(obj.get("orthogonal_ideas"), list) or len(obj.get("orthogonal_ideas")) == 0:
             return False
     return True
 

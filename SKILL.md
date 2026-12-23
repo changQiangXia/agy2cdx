@@ -36,6 +36,11 @@ description: >-
     - **Priority 1 — Separate Data Plane (Full Speed, Zero Throttling!)**: Whenever the target/mirror is directly reachable (Kaggle GCS signed URLs via `kaggle-download-accelerator`, `HF_ENDPOINT=https://hf-mirror.com`, AutoDL native egress, or a separate `AGY2CDX_DATA_PROXY`), bypass AGY's control proxy (`env -u http_proxy -u https_proxy -u ALL_PROXY` or [safe_download.sh](./scripts/safe_download.sh) `--bypass-proxy` / `--data-proxy`) so `KAccelerator` & `aria2c` run **100% unthrottled at full speed**!
     - **Priority 2 — Gentle Headroom ONLY on Shared Tunnel**: When a bulk download genuinely MUST share AGY's proxy/SSH tunnel, leave ~20–30% buffer headroom instead of saturating 100%: default `safe_download.sh` rate `40M`, `<= 8` connections, single-flight (max **1** bulk download at a time — never `dl1 & dl2 &`), quiet progress logging, and `HF_HUB_ENABLE_HF_TRANSFER=0`. For batch Kaggle notebook/API crawlers, keep concurrency `<= 3` (`-P 2..3`) with brief pacing (`0.5s`) in batches of 10–15 items.
     - **Priority 3 — Offload Multi-GB Weights to Colab Ultra**: For huge pretrained model weights needed only for zero-train OOF inference, download & run directly on Colab Ultra (`hybrid-compute-autodl-colab`) so only lightweight `.npy` files traverse AutoDL!
+12. **Never Sit Idle During Long Runs — Parallel AGY × Codex Ideation & Prep (长等待期绝不干等，与 Codex 并行构思备料)**: Read [wait_time_parallel_protocol.md](./references/wait_time_parallel_protocol.md). Whenever a training run, Colab OOF job, or Kaggle kernel commit is expected to take **`>= 10 minutes`**, NEVER waste hours in idle `sleep` polling! Launch it asynchronously and immediately run a bounded, zero-conflict **Parallel Ideation Sprint** (zero GPU/RAM contention with the running job, never touching its active directory or the 10% Lockbox):
+    - Run lightweight CPU error analysis on `best_oof` (`search_indices` ONLY), tunnel-safe blind audits on remaining diverse public notebooks, or `kaggle-score-climb` lookups;
+    - Collaborate with Codex (**read-only**) via [brainstorm_codex.sh](./scripts/brainstorm_codex.sh) (`--running-job "<desc>"`) to produce 3–5 orthogonal, non-duplicate, zero-magic-number next-step hypotheses (`state/parallel_ideas_latest.md`);
+    - Pre-draft 1–3 ready-to-fire `tasks/<next_exp>_spec.md` specs (and `pre_exec_leakage` audit any queued training scripts), or — when the long job runs remotely on Colab/Kaggle and AutoDL CPU is free — execute 1–2 **pure CPU-only** Arena contenders on cached `backbones/` in separate `experiments/<other_id>/` folders;
+    - Once 2–3 solid next moves are queued, stop busywork cleanly and wait reactively for job completion!
 
 ---
 
@@ -132,7 +137,9 @@ Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target
      bash scripts/audit_codex.sh --mode suspicious_jump --comp-dir <comp_dir> --exp-id <exp_id> --out <comp_dir>/experiments/<exp_id>/audit.json
      python3 scripts/evaluate.py --comp-dir <comp_dir> --exp-id <exp_id> --promote-audited --audit-json <comp_dir>/experiments/<exp_id>/audit.json
      ```
-6. **Saturation Pivot (Two-Stage Ceiling Escape)**:
+6. **Wait-Time Parallel Ideation (During Any `>= 10 min` Training / Colab / Kernel Commit Job)**:
+   - NEVER sit idle waiting! Follow [wait_time_parallel_protocol.md](./references/wait_time_parallel_protocol.md): run lightweight CPU error analysis (`search_indices` ONLY), invoke `bash scripts/brainstorm_codex.sh --comp-dir <comp_dir> --running-job "<desc>" --out <comp_dir>/state/brainstorm_latest.json`, queue orthogonal ideas into `registry/idea_backlog.md`, pre-draft `tasks/<next_exp>_spec.md` (and pre-audit queued pipeline scripts via `--mode pre_exec_leakage`), or run pure CPU-only Arena contenders when AutoDL CPU is free (e.g. during Colab/Kaggle jobs).
+7. **Saturation Pivot (Two-Stage Ceiling Escape)**:
    - If `consecutive_no_gain >= max_consecutive_no_gain` (default 5) and `pivot_cycles_used == 0`:
      - Re-check `state/shelved_branches.json` for promising non-adjacent branches to reopen + run structured **Error Analysis** on worst OOF errors + re-scan `nvidia-kaggle-skill` for low-correlation diverse `TIER_A` model families + re-query `kaggle-score-climb`.
      - If a clear diversity gap remains and budget allows, at most **1 targeted lightweight supplement** (≤ 2h, tracked via `check_graduation.py --record-supplement`).

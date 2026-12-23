@@ -176,6 +176,7 @@ OWNER_BINDING_SCRIPTS = (
     "data_inventory.py",
     "dispatch_codex.sh",
     "audit_codex.sh",
+    "brainstorm_codex.sh",
     "gate_exp.py",
     "arena_select.py",
     "fixed_seed_ab.py",

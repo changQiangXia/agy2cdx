@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ParallelWaitTimeBrainstormReport",
+  "description": "Structured, falsifiable, non-duplicate candidate ideas co-designed by Codex (DeepSeek Flash max) while a long training/inference/commit job runs in the background.",
+  "type": "object",
+  "required": [
+    "running_job",
+    "orthogonal_ideas",
+    "shelved_reopen_recommendation",
+    "error_analysis_gaps_to_check",
+    "summary"
+  ],
+  "properties": {
+    "running_job": { "type": "string" },
+    "orthogonal_ideas": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "required": [
+          "idea_id",
+          "action_tag",
+          "parent_exp_id",
+          "hypothesis",
+          "expected_gain_regime",
+          "compute_tier",
+          "leakage_risk",
+          "zero_magic_param_space",
+          "why_not_duplicate_of_failed_or_running",
+          "exact_implementation_outline"
+        ],
+        "properties": {
+          "idea_id": { "type": "string" },
+          "action_tag": {
+            "type": "string",
+            "enum": [
+              "postprocess",
+              "surgical",
+              "calibration",
+              "ensemble",
+              "feature",
+              "supplement_model",
+              "reopen_shelved",
+              "data_cleaning"
+            ]
+          },
+          "parent_exp_id": { "type": "string" },
+          "hypothesis": { "type": "string" },
+          "expected_gain_regime": {
+            "type": "string",
+            "enum": ["micro_safe_gain", "medium_diversity_gain", "structural_breakthrough"]
+          },
+          "compute_tier": {
+            "type": "string",
+            "enum": ["cpu_minutes", "colab_gpu_under_1h", "heavy_gpu"]
+          },
+          "leakage_risk": {
+            "type": "string",
+            "enum": ["LOW", "MEDIUM", "HIGH"]
+          },
+          "zero_magic_param_space": { "type": "string" },
+          "why_not_duplicate_of_failed_or_running": { "type": "string" },
+          "exact_implementation_outline": { "type": "string" }
+        }
+      }
+    },
+    "shelved_reopen_recommendation": { "type": "string" },
+    "error_analysis_gaps_to_check": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "summary": { "type": "string" }
+  }
+}
