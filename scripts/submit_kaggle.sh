@@ -27,6 +27,7 @@ OUTPUT_FILE="submission.csv"
 POLL_INTERVAL=30
 WAIT_TIMEOUT=36000
 COMMIT_ONLY=0
+WAIT_COMMIT=0
 WAIT_AND_SCORE=0
 DRY_RUN=0
 FORCE_UNGRADUATED=0
@@ -44,11 +45,12 @@ while [[ $# -gt 0 ]]; do
     --poll-interval) POLL_INTERVAL="$2"; shift 2 ;;
     --wait-timeout) WAIT_TIMEOUT="$2"; shift 2 ;;
     --commit-only) COMMIT_ONLY=1; shift ;;
+    --wait) WAIT_COMMIT=1; shift ;;
     --wait-and-score) WAIT_AND_SCORE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --force-ungraduated) FORCE_UNGRADUATED=1; shift ;;
     -h|--help)
-      echo "Usage: bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message MSG [--submission-file PATH] [--kernel-dir PATH] [--artifact-dir PATH] [--commit-only|--wait-and-score] [--kernel-slug SLUG] [--output-file submission.csv] [--dry-run] [--force-ungraduated]"
+      echo "Usage: bash scripts/submit_kaggle.sh --comp-dir DIR --exp-id ID --message MSG [--submission-file PATH] [--kernel-dir PATH] [--artifact-dir PATH] [--commit-only [--wait] | --wait-and-score] [--kernel-slug SLUG] [--output-file submission.csv] [--dry-run] [--force-ungraduated]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -173,9 +175,11 @@ PY
 )"
   fi
 
-  echo "[agy2cdx] Mode=code_notebook | slug=${SLUG} | exp=${EXP_ID} | kernel_dir=${KERNEL_DIR} | commit_only=${COMMIT_ONLY} | wait_and_score=${WAIT_AND_SCORE}"
+  echo "[agy2cdx] Mode=code_notebook | slug=${SLUG} | exp=${EXP_ID} | kernel_dir=${KERNEL_DIR} | commit_only=${COMMIT_ONLY} | wait=${WAIT_COMMIT} | wait_and_score=${WAIT_AND_SCORE}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    if [[ "${COMMIT_ONLY}" -eq 1 ]]; then
+    if [[ "${COMMIT_ONLY}" -eq 1 && "${WAIT_COMMIT}" -eq 1 ]]; then
+      echo "[agy2cdx][DRY-RUN] Would commit kernel and poll '${KERNEL_SLUG}' until COMPLETE (failed commit exits non-zero -> 0 quota consumed)"
+    elif [[ "${COMMIT_ONLY}" -eq 1 ]]; then
       echo "[agy2cdx][DRY-RUN] Would commit kernel only: kaggle kernels push -p ${KERNEL_DIR}"
     elif [[ "${WAIT_AND_SCORE}" -eq 1 ]]; then
       echo "[agy2cdx][DRY-RUN] Would commit kernel, poll '${KERNEL_SLUG}' until COMPLETE, then submit scoring: kaggle competitions submit -c ${SLUG} -k ${KERNEL_SLUG} -f ${OUTPUT_FILE} -m \"${MESSAGE}\""
@@ -184,6 +188,30 @@ PY
     fi
   elif [[ "${COMMIT_ONLY}" -eq 1 ]]; then
     kaggle kernels push -p "${KERNEL_DIR}"
+    if [[ "${WAIT_COMMIT}" -eq 1 ]]; then
+      if [[ -z "${KERNEL_SLUG}" ]]; then
+        echo "ERROR: --commit-only --wait requires --kernel-slug or kernel-metadata.json 'id'." >&2
+        exit 1
+      fi
+      echo "[agy2cdx] Kernel commit pushed (${KERNEL_SLUG}). Polling status every ${POLL_INTERVAL}s until COMPLETE..."
+      ELAPSED=0
+      while true; do
+        sleep "${POLL_INTERVAL}"
+        ELAPSED=$((ELAPSED + POLL_INTERVAL))
+        KSTAT="$(kaggle kernels status "${KERNEL_SLUG}" 2>&1 || true)"
+        echo "[agy2cdx] [${ELAPSED}s] ${KSTAT}"
+        if echo "${KSTAT}" | grep -iqE 'has status "complete"|status.*complete'; then
+          echo "[agy2cdx] Kernel commit COMPLETE (1 finished commit)."
+          break
+        elif echo "${KSTAT}" | grep -iqE 'has status "(error|cancel)|status.*(error|cancel)'; then
+          echo "ERROR: Kernel commit failed/cancelled (${KSTAT}); 0 commit quota consumed — fix and push again." >&2
+          exit 3
+        elif [[ "${ELAPSED}" -ge "${WAIT_TIMEOUT}" ]]; then
+          echo "ERROR: Timed out waiting for kernel commit (${ELAPSED}s >= ${WAIT_TIMEOUT}s)." >&2
+          exit 4
+        fi
+      done
+    fi
   elif [[ "${WAIT_AND_SCORE}" -eq 1 ]]; then
     if [[ -z "${KERNEL_SLUG}" ]]; then
       echo "ERROR: --wait-and-score requires --kernel-slug or kernel-metadata.json 'id'." >&2

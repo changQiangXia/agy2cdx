@@ -40,6 +40,8 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
+import subprocess
 import sys
 from typing import Any, Dict, Optional
 
@@ -98,16 +100,17 @@ def evaluate_lease_status(lease: Dict[str, Any]) -> Dict[str, Any]:
             expired = True
 
     max_sub = int(lease.get("max_submits", 0))
-    used_sub = int(lease.get("submits_used", 0))
+    used_sub = int(lease.get("submits_finished", lease.get("submits_used", 0)))
     max_com = int(lease.get("max_commits", 0))
-    used_com = int(lease.get("commits_used", 0))
+    used_com = int(lease.get("commits_finished", lease.get("commits_used", 0)))
+    in_fl = lease.get("in_flight") or {}
     rem_sub = max(0, max_sub - used_sub) if lease.get("allow_scoring") else 0
     rem_com = max(0, max_com - used_com) if lease.get("allow_commit") else 0
 
     if expired:
         status = "EXPIRED"
         eff_active = False
-    elif (not lease.get("allow_scoring") or rem_sub == 0) and (not lease.get("allow_commit") or rem_com == 0):
+    elif not in_fl and (not lease.get("allow_scoring") or rem_sub == 0) and (not lease.get("allow_commit") or rem_com == 0):
         status = "EXHAUSTED"
         eff_active = False
     else:
@@ -121,6 +124,69 @@ def evaluate_lease_status(lease: Dict[str, Any]) -> Dict[str, Any]:
         "remaining_hours": remaining_hours,
         "remaining_submits": rem_sub,
         "remaining_commits": rem_com,
+        "in_flight_count": len(in_fl),
+        "awaiting_commits_count": len(lease.get("awaiting_commits") or []),
+    }
+
+
+def check_and_settle_kaggle_commit(comp_dir: pathlib.Path, kernel_slug: str) -> Dict[str, Any]:
+    """Query real `kaggle kernels status <slug>` and settle awaiting commit (COMPLETE -> +1; ERROR/CANCEL -> 0)."""
+    lease = load_lease(comp_dir)
+    r = subprocess.run(["kaggle", "kernels", "status", kernel_slug], capture_output=True, text=True, timeout=30)
+    raw_out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    awaiting = list(lease.get("awaiting_commits") or [])
+    matched_idx = None
+    for idx, item in enumerate(awaiting):
+        if not item.get("kernel_slug") or item.get("kernel_slug") == kernel_slug:
+            matched_idx = idx
+            break
+
+    outcome = "RUNNING"
+    consumed = False
+    if re.search(r'has status "complete"|status.*complete', raw_out, flags=re.IGNORECASE):
+        outcome = "COMPLETE"
+        if matched_idx is not None:
+            awaiting.pop(matched_idx)
+            lease["awaiting_commits"] = awaiting
+            lease["commits_finished"] = int(lease.get("commits_finished", lease.get("commits_used", 0))) + 1
+            lease["commits_used"] = lease["commits_finished"]
+            consumed = True
+            hist = list(lease.get("history") or [])
+            hist.append({
+                "timestamp_utc": now_iso,
+                "action": "KERNEL_COMMIT_ASYNC",
+                "outcome": "COMMIT_COMPLETE_CONSUMED",
+                "kernel_slug": kernel_slug,
+            })
+            lease["history"] = hist[-60:]
+            ev = evaluate_lease_status(lease)
+            lease["active"] = ev["effective_active"]
+            lease["status"] = ev["status"]
+            save_lease(comp_dir, lease)
+    elif re.search(r'has status "(?:error|cancel)|status.*(?:error|cancel)', raw_out, flags=re.IGNORECASE):
+        outcome = "FAILED_NOT_CONSUMED"
+        if matched_idx is not None:
+            awaiting.pop(matched_idx)
+            lease["awaiting_commits"] = awaiting
+            hist = list(lease.get("history") or [])
+            hist.append({
+                "timestamp_utc": now_iso,
+                "action": "KERNEL_COMMIT_ASYNC",
+                "outcome": "FAILED_NOT_CONSUMED",
+                "kernel_slug": kernel_slug,
+                "raw_status": raw_out[:160],
+            })
+            lease["history"] = hist[-60:]
+            save_lease(comp_dir, lease)
+
+    return {
+        "kernel_slug": kernel_slug,
+        "kaggle_status_raw": raw_out,
+        "settled_outcome": outcome,
+        "commit_quota_consumed": consumed,
+        "lease": evaluate_lease_status(load_lease(comp_dir)),
     }
 
 
@@ -133,15 +199,25 @@ def main() -> int:
     group.add_argument("--grant", action="store_true", help="Grant a bounded submission/commit lease")
     group.add_argument("--status", action="store_true", help="Show current lease status & remaining quota")
     group.add_argument("--revoke", action="store_true", help="Immediately revoke any active lease")
+    group.add_argument("--check-kaggle-status", action="store_true", help="Query real `kaggle kernels status` and settle awaiting async commit (COMPLETE=+1; ERROR/CANCEL=0)")
 
-    parser.add_argument("--max-submits", type=int, default=1, help="Max scoring submissions allowed (1..10, default 1)")
-    parser.add_argument("--max-commits", type=int, default=0, help="Max kernel commits / dataset uploads allowed (default max(4*max_submits, 12))")
+    parser.add_argument("--kernel-slug", default="", help="Kernel slug (`user/slug`) for --check-kaggle-status")
+    parser.add_argument("--max-submits", type=int, default=1, help="Max finished scoring submissions allowed (1..10, default 1)")
+    parser.add_argument("--max-commits", type=int, default=0, help="Max successfully finished COMPLETE kernel commits allowed (failed pushes never count!)")
     parser.add_argument("--ttl-hours", type=float, default=0.0, help="Optional shorter cap in hours; default 0 = expire at nearest Beijing 08:00 (Kaggle UTC 00:00 reset)")
     parser.add_argument("--commit-only", action="store_true", help="Allow kernel commit & dataset upload only; still ask before scoring submission")
     parser.add_argument("--note", default="", help="Optional user note explaining the granted quota")
     args = parser.parse_args()
 
     comp_dir = pathlib.Path(args.comp_dir).resolve()
+
+    if args.check_kaggle_status:
+        if not args.kernel_slug.strip():
+            print("ERROR: --check-kaggle-status requires --kernel-slug", file=sys.stderr)
+            return 1
+        res = check_and_settle_kaggle_commit(comp_dir, args.kernel_slug.strip())
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
 
     if args.status:
         info = evaluate_lease_status(load_lease(comp_dir))
@@ -152,6 +228,7 @@ def main() -> int:
         cur = load_lease(comp_dir)
         cur["active"] = False
         cur["status"] = "REVOKED"
+        cur["in_flight"] = {}
         cur["revoked_at_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         save_lease(comp_dir, cur)
         print(json.dumps(cur, indent=2, ensure_ascii=False))
@@ -160,7 +237,7 @@ def main() -> int:
     # --grant (default expiry: nearest upcoming Beijing 08:00 / Kaggle daily reset)
     allow_scoring = not bool(args.commit_only)
     max_submits = 0 if not allow_scoring else max(1, min(10, int(args.max_submits)))
-    max_commits = int(args.max_commits) if int(args.max_commits) > 0 else max(max_submits * 4, 12)
+    max_commits = int(args.max_commits) if int(args.max_commits) > 0 else (max(max_submits * 2, 4) if allow_scoring else 1)
 
     now = datetime.datetime.now(datetime.timezone.utc)
     reset_bj = next_beijing_8am(now)
@@ -182,13 +259,21 @@ def main() -> int:
         "expires_at_utc": expires.isoformat(),
         "expires_at_beijing": expires_bj.isoformat(),
         "expiry_policy": "next_beijing_08_00",
+        "consumption_policy": "finished_only",
         "ttl_hours": ttl_h,
         "allow_commit": True,
         "allow_scoring": allow_scoring,
         "max_submits": max_submits,
+        "submits_finished": 0,
         "submits_used": 0,
         "max_commits": max_commits,
+        "commits_finished": 0,
         "commits_used": 0,
+        "commit_attempts": 0,
+        "max_commit_attempts": max(max_commits * 10, 30),
+        "uploads_finished": 0,
+        "in_flight": {},
+        "awaiting_commits": [],
         "note": args.note or ("commit-only lease" if args.commit_only else f"overnight/batch lease ({max_submits} scoring submits, until {expires_bj.strftime('%Y-%m-%d %H:%M CST')})"),
         "history": [],
     }

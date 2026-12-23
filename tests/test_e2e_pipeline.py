@@ -2044,18 +2044,35 @@ def test_overnight_submission_lease_and_anti_bypass(tmp_root: pathlib.Path) -> N
     ]).returncode == 0
 
     guard = [sys.executable, str(HOOKS_DIR / "pre_tool_guard.py")]
+    post_hook = [sys.executable, str(HOOKS_DIR / "post_tool_lease_settle.py")]
+    call_counter = [0]
 
-    def ask_guard(cmd: str, user_input: str = "", conv_id: str = "conv-sleep-1") -> dict:
+    def ask_guard(cmd: str, user_input: str = "", conv_id: str = "conv-sleep-1", call_id: str | None = None, extra_env: dict | None = None) -> tuple[dict, str]:
+        call_counter[0] += 1
+        cid = call_id or f"call_{call_counter[0]}"
         payload = {
             "conversationId": conv_id,
             "lastUserInput": user_input,
-            "toolCall": {"id": "t1", "name": "run_command", "args": {"CommandLine": cmd}},
+            "toolCall": {"id": cid, "name": "run_command", "args": {"CommandLine": cmd}},
             "cwd": str(comp_dir),
             "workspacePaths": [str(comp_dir)],
         }
-        r = run(guard, stdin_text=json.dumps(payload))
+        env = {"AGY2CDX_NO_LIVE_KAGGLE": "1"}
+        if extra_env:
+            env.update(extra_env)
+        r = run(guard, stdin_text=json.dumps(payload), env=env)
         assert r.returncode == 0, r.stderr
-        return json.loads(r.stdout)
+        return json.loads(r.stdout), cid
+
+    def settle_post(cmd: str, call_id: str, error: str = "") -> None:
+        payload = {
+            "toolCall": {"id": call_id, "name": "run_command", "args": {"CommandLine": cmd}},
+            "error": error,
+            "cwd": str(comp_dir),
+            "workspacePaths": [str(comp_dir)],
+        }
+        r = run(post_hook, stdin_text=json.dumps(payload))
+        assert r.returncode == 0, r.stderr
 
     # 1. Negation / questions / normal prompts MUST stay force_ask!
     for non_grant in (
@@ -2065,8 +2082,8 @@ def test_overnight_submission_lease_and_anti_bypass(tmp_root: pathlib.Path) -> N
         "帮我看看上次提交的日志为什么报错",
         "别提交，先本地跑完验证",
     ):
-        assert ask_guard("kaggle kernels push -p ./submission_kernel", non_grant)["decision"] == "force_ask", non_grant
-        assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m x", non_grant)["decision"] == "force_ask", non_grant
+        assert ask_guard("kaggle kernels push -p ./submission_kernel", non_grant)[0]["decision"] == "force_ask", non_grant
+        assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m x", non_grant)[0]["decision"] == "force_ask", non_grant
 
     # 2. Direct write_file tampering on submit_lease.json or submit_lease_prompts.json MUST be denied!
     for bad_p in (comp_dir / "state" / "submit_lease.json", comp_dir / "state" / "submit_lease_prompts.json"):
@@ -2076,98 +2093,145 @@ def test_overnight_submission_lease_and_anti_bypass(tmp_root: pathlib.Path) -> N
         }))
         assert json.loads(r_tamper.stdout)["decision"] == "deny"
 
-    # 3. User grants 2 overnight submissions + commit & commit-success scoring in chat -> ZERO CLICKS up to 2 scoring submits!
-    # Also verify expiry aligns strictly to nearest upcoming Beijing 08:00 (UTC 00:00, Kaggle daily reset)!
+    # 3. Verify expiry aligns strictly to nearest upcoming Beijing 08:00 (UTC 00:00, Kaggle daily reset)!
     import datetime as _dt
     import submit_lease as _sl
     bj = _dt.timezone(_dt.timedelta(hours=8))
-    # 02:00 CST -> same-day 08:00 CST (6.0h)
     t_02 = _dt.datetime(2026, 12, 23, 2, 0, 0, tzinfo=bj)
     e_02 = _sl.next_beijing_8am(t_02.astimezone(_dt.timezone.utc))
     assert e_02 == _dt.datetime(2026, 12, 23, 8, 0, 0, tzinfo=bj) and (e_02 - t_02).total_seconds() == 6 * 3600
-    # 22:00 CST -> next-day 08:00 CST (10.0h)
     t_22 = _dt.datetime(2026, 12, 22, 22, 0, 0, tzinfo=bj)
     e_22 = _sl.next_beijing_8am(t_22.astimezone(_dt.timezone.utc))
     assert e_22 == _dt.datetime(2026, 12, 23, 8, 0, 0, tzinfo=bj) and (e_22 - t_22).total_seconds() == 10 * 3600
-    # 08:00 CST exact -> next-day 08:00 CST (24.0h)
     t_08 = _dt.datetime(2026, 12, 23, 8, 0, 0, tzinfo=bj)
     e_08 = _sl.next_beijing_8am(t_08.astimezone(_dt.timezone.utc))
     assert e_08 == _dt.datetime(2026, 12, 24, 8, 0, 0, tzinfo=bj) and (e_08 - t_08).total_seconds() == 24 * 3600
-    # 14:30 CST -> next-day 08:00 CST (17.5h)
     t_14 = _dt.datetime(2026, 12, 23, 14, 30, 0, tzinfo=bj)
     e_14 = _sl.next_beijing_8am(t_14.astimezone(_dt.timezone.utc))
     assert e_14 == _dt.datetime(2026, 12, 24, 8, 0, 0, tzinfo=bj) and (e_14 - t_14).total_seconds() == 17.5 * 3600
 
-    sleep_prompt = "我准备去睡觉了，今晚给你 2 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，跳过确认"
-    # Commit #1 -> allowed, does NOT burn scoring quota!
-    d_c1 = ask_guard("kaggle kernels push -p ./submission_kernel", sleep_prompt)
-    assert d_c1["decision"] == "allow", f"Commit #1 should auto-allow: {d_c1}"
-    lease_1 = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
-    assert lease_1["commits_used"] == 1 and lease_1["submits_used"] == 0 and lease_1["max_submits"] == 2
-    assert lease_1["expiry_policy"] == "next_beijing_08_00"
-    assert "T08:00:00+08:00" in lease_1["expires_at_beijing"]
-    assert "T00:00:00+00:00" in lease_1["expires_at_utc"]
+    # 4. Commit-only finished-only accounting ("给你 2 次 commit 机会，失败了可以修改再推，成功 finish 才算 1 次，先不要提交 scoring")
+    commit_prompt = "给你 2 次 commit 机会，失败了可以修改后再推，成功 finish 才算 1 次，先不要提交 scoring"
+    cmd_cw = f"bash {SCRIPTS_DIR}/submit_kaggle.sh --comp-dir {comp_dir} --exp-id exp1 --message try --commit-only --wait"
+    # Failed commit attempt #1 & #2 -> ZERO commit quota consumed!
+    for fail_i in range(2):
+        d_f, cid_f = ask_guard(cmd_cw, commit_prompt)
+        assert d_f["decision"] == "allow", f"Failed retry #{fail_i+1} must be allowed: {d_f}"
+        settle_post(cmd_cw, cid_f, error="exit status 3")
+        ls = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
+        assert ls["commits_finished"] == 0 and ls["max_commits"] == 2 and ls["commit_attempts"] == fail_i + 1
+    # Scoring MUST remain force_ask under commit-only grant!
+    assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m x", commit_prompt)[0]["decision"] == "force_ask"
+    # Attempt #3 succeeds (COMPLETE -> exit 0) -> commits_finished becomes 1/2!
+    d_ok1, cid_ok1 = ask_guard(cmd_cw, commit_prompt)
+    assert d_ok1["decision"] == "allow"
+    settle_post(cmd_cw, cid_ok1, error="")
+    assert json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))["commits_finished"] == 1
+    # Attempt #4 fails -> still 1/2!
+    d_f3, cid_f3 = ask_guard(cmd_cw, commit_prompt)
+    assert d_f3["decision"] == "allow"
+    settle_post(cmd_cw, cid_f3, error="exit status 3")
+    assert json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))["commits_finished"] == 1
+    # Attempt #5 succeeds (COMPLETE) -> commits_finished == 2/2 -> EXHAUSTED!
+    d_ok2, cid_ok2 = ask_guard(cmd_cw, commit_prompt)
+    assert d_ok2["decision"] == "allow"
+    settle_post(cmd_cw, cid_ok2, error="")
+    ls_done = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
+    assert ls_done["commits_finished"] == 2 and ls_done["status"] == "EXHAUSTED"
+    # Attempt #6 after 2 finished commits -> MUST snap back to force_ask!
+    assert ask_guard(cmd_cw, commit_prompt)[0]["decision"] == "force_ask"
 
-    # Dataset upload -> also COMMIT_OR_UPLOAD, allowed without burning scoring quota!
-    d_up = ask_guard("kaggle datasets version -p ./weights -m v2", sleep_prompt)
-    assert d_up["decision"] == "allow"
-    lease_up = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
-    assert lease_up["commits_used"] == 2 and lease_up["submits_used"] == 0
-
-    # Scoring #1 -> allowed, burns 1/2
-    d_s1 = ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m run1", sleep_prompt)
-    assert d_s1["decision"] == "allow", f"Scoring #1 should auto-allow: {d_s1}"
-    lease_s1 = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
-    assert lease_s1["submits_used"] == 1
-
-    # Commit #2 + Scoring #2 (via submit_kaggle.sh --wait-and-score) -> allowed, burns 2/2!
-    d_c2 = ask_guard(f"bash {SCRIPTS_DIR}/submit_kaggle.sh --comp-dir {comp_dir} --exp-id exp1 --message m --commit-only", sleep_prompt)
-    assert d_c2["decision"] == "allow"
-    d_s2 = ask_guard(f"bash {SCRIPTS_DIR}/submit_kaggle.sh --comp-dir {comp_dir} --exp-id exp1 --message m --wait-and-score", sleep_prompt)
-    assert d_s2["decision"] == "allow", f"Scoring #2 should auto-allow: {d_s2}"
-    lease_s2 = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
-    assert lease_s2["submits_used"] == 2
-
-    # Scoring #3 under the SAME sleep_prompt -> MUST SNAP BACK TO force_ask (anti-replay + quota cap)!
-    d_s3 = ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m run3", sleep_prompt)
-    assert d_s3["decision"] == "force_ask", f"3rd scoring submit MUST re-lock to force_ask: {d_s3}"
-
-    # AGY attempting to call submit_lease.py --grant under the ALREADY-CONSUMED sleep_prompt -> MUST hit force_ask!
-    d_regrant = ask_guard(f"python3 {SCRIPTS_DIR}/submit_lease.py --comp-dir {comp_dir} --grant --max-submits 5", sleep_prompt)
-    assert d_regrant["decision"] == "force_ask", f"Re-grant on consumed prompt must be blocked with force_ask: {d_regrant}"
-
-    # 4. Explicit CLI commit-only lease -> allows commit, still asks on scoring!
-    r_co = run([
-        sys.executable, str(SCRIPTS_DIR / "submit_lease.py"),
-        "--comp-dir", str(comp_dir), "--grant", "--commit-only", "--max-commits", "4", "--ttl-hours", "6",
-    ])
-    assert r_co.returncode == 0, r_co.stderr
-    assert ask_guard("kaggle kernels push -p ./submission_kernel", "")["decision"] == "allow"
-    assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m x", "")["decision"] == "force_ask"
-
-    # 5. Revoke lease -> immediately snaps BOTH commit & scoring back to force_ask!
-    r_rev = run([sys.executable, str(SCRIPTS_DIR / "submit_lease.py"), "--comp-dir", str(comp_dir), "--revoke"])
-    assert r_rev.returncode == 0
-    assert ask_guard("kaggle kernels push -p ./submission_kernel", "")["decision"] == "force_ask"
-    assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m x", "")["decision"] == "force_ask"
-
-    # 6. Verify submit_kaggle.sh --wait-and-score --dry-run & --commit-only --dry-run work cleanly
+    # 5. Async raw `kaggle kernels push` + submit_lease.py --check-kaggle-status (fake kaggle CLI in PATH)
     kdir = comp_dir / "submission_kernel"
     kdir.mkdir(exist_ok=True)
     (kdir / "kernel-metadata.json").write_text(json.dumps({"id": "user/demo-kernel"}), encoding="utf-8")
     (kdir / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "submit_lease.py"),
+        "--comp-dir", str(comp_dir), "--grant", "--commit-only", "--max-commits", "1",
+    ]).returncode == 0
+    fake_bin = tmp_root / "fake_kaggle_bin"
+    fake_bin.mkdir(exist_ok=True)
+    fake_kaggle = fake_bin / "kaggle"
+    # First async push -> Kaggle kernel finishes ERROR -> 0 consumed!
+    d_ap1, cid_ap1 = ask_guard(f"kaggle kernels push -p {kdir}", "")
+    assert d_ap1["decision"] == "allow"
+    settle_post(f"kaggle kernels push -p {kdir}", cid_ap1, error="")
+    fake_kaggle.write_text('#!/usr/bin/env bash\necho \'user/demo-kernel has status "error"\'\n', encoding="utf-8")
+    fake_kaggle.chmod(0o755)
+    r_chk_err = run(
+        [sys.executable, str(SCRIPTS_DIR / "submit_lease.py"), "--comp-dir", str(comp_dir), "--check-kaggle-status", "--kernel-slug", "user/demo-kernel"],
+        env={"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"},
+    )
+    assert r_chk_err.returncode == 0
+    chk_err = json.loads(r_chk_err.stdout)
+    assert chk_err["settled_outcome"] == "FAILED_NOT_CONSUMED" and chk_err["lease"]["commits_finished"] == 0
+    # Second async push after fix -> Kaggle kernel finishes COMPLETE -> 1/1 consumed -> EXHAUSTED!
+    d_ap2, cid_ap2 = ask_guard(f"kaggle kernels push -p {kdir}", "")
+    assert d_ap2["decision"] == "allow"
+    settle_post(f"kaggle kernels push -p {kdir}", cid_ap2, error="")
+    fake_kaggle.write_text('#!/usr/bin/env bash\necho \'user/demo-kernel has status "complete"\'\n', encoding="utf-8")
+    r_chk_ok = run(
+        [sys.executable, str(SCRIPTS_DIR / "submit_lease.py"), "--comp-dir", str(comp_dir), "--check-kaggle-status", "--kernel-slug", "user/demo-kernel"],
+        env={"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"},
+    )
+    assert r_chk_ok.returncode == 0
+    chk_ok = json.loads(r_chk_ok.stdout)
+    assert chk_ok["settled_outcome"] == "COMPLETE" and chk_ok["lease"]["commits_finished"] == 1 and chk_ok["lease"]["status"] == "EXHAUSTED"
+    assert ask_guard(f"kaggle kernels push -p {kdir}", "")[0]["decision"] == "force_ask"
+
+    # 6. Overnight commit + scoring lease (2 scoring submits): failed --wait-and-score refunds 100%, 2 successes exhaust & lock!
+    sleep_prompt = "我准备去睡觉了，今晚给你 2 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，跳过确认"
+    cmd_ws = f"bash {SCRIPTS_DIR}/submit_kaggle.sh --comp-dir {comp_dir} --exp-id exp1 --message m --wait-and-score"
+    # Dataset upload does NOT consume commit or scoring quota!
+    d_up, cid_up = ask_guard("kaggle datasets version -p ./weights -m v2", sleep_prompt)
+    assert d_up["decision"] == "allow"
+    settle_post("kaggle datasets version -p ./weights -m v2", cid_up, error="")
+    lease_1 = json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))
+    assert lease_1["submits_finished"] == 0 and lease_1["commits_finished"] == 0 and lease_1["max_submits"] == 2
+    assert lease_1["expiry_policy"] == "next_beijing_08_00"
+    assert "T08:00:00+08:00" in lease_1["expires_at_beijing"] and "T00:00:00+00:00" in lease_1["expires_at_utc"]
+
+    # Failed --wait-and-score (kernel errored before scoring!) -> 0 scoring consumed!
+    d_ws_fail, cid_ws_fail = ask_guard(cmd_ws, sleep_prompt)
+    assert d_ws_fail["decision"] == "allow"
+    settle_post(cmd_ws, cid_ws_fail, error="exit status 3")
+    assert json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))["submits_finished"] == 0
+
+    # Scoring #1 succeeds -> 1/2
+    d_s1, cid_s1 = ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m run1", sleep_prompt)
+    assert d_s1["decision"] == "allow"
+    settle_post("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m run1", cid_s1, error="")
+    assert json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))["submits_finished"] == 1
+
+    # Scoring #2 (--wait-and-score succeeds) -> 2/2
+    d_s2, cid_s2 = ask_guard(cmd_ws, sleep_prompt)
+    assert d_s2["decision"] == "allow"
+    settle_post(cmd_ws, cid_s2, error="")
+    assert json.loads((comp_dir / "state" / "submit_lease.json").read_text(encoding="utf-8"))["submits_finished"] == 2
+
+    # Scoring #3 under SAME sleep_prompt -> MUST snap back to force_ask (anti-replay + quota cap)!
+    assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m run3", sleep_prompt)[0]["decision"] == "force_ask"
+    assert ask_guard(f"python3 {SCRIPTS_DIR}/submit_lease.py --comp-dir {comp_dir} --grant --max-submits 5", sleep_prompt)[0]["decision"] == "force_ask"
+
+    # 7. Revoke lease -> immediately snaps BOTH commit & scoring back to force_ask!
+    assert run([sys.executable, str(SCRIPTS_DIR / "submit_lease.py"), "--comp-dir", str(comp_dir), "--revoke"]).returncode == 0
+    assert ask_guard("kaggle kernels push -p ./submission_kernel", "")[0]["decision"] == "force_ask"
+    assert ask_guard("kaggle competitions submit -c lease-comp -k u/k -f submission.csv -m x", "")[0]["decision"] == "force_ask"
+
+    # 8. Verify submit_kaggle.sh --wait-and-score / --commit-only --wait dry-runs
     r_dry_ws = run([
         "bash", str(SCRIPTS_DIR / "submit_kaggle.sh"),
         "--comp-dir", str(comp_dir), "--exp-id", "exp1", "--message", "overnight",
         "--wait-and-score", "--dry-run", "--force-ungraduated",
     ])
     assert r_dry_ws.returncode == 0 and "poll 'user/demo-kernel' until COMPLETE" in r_dry_ws.stdout, r_dry_ws.stdout + r_dry_ws.stderr
-    r_dry_co = run([
+    r_dry_cw = run([
         "bash", str(SCRIPTS_DIR / "submit_kaggle.sh"),
         "--comp-dir", str(comp_dir), "--exp-id", "exp1", "--message", "overnight",
-        "--commit-only", "--dry-run", "--force-ungraduated",
+        "--commit-only", "--wait", "--dry-run", "--force-ungraduated",
     ])
-    assert r_dry_co.returncode == 0 and "commit kernel only" in r_dry_co.stdout, r_dry_co.stdout + r_dry_co.stderr
+    assert r_dry_cw.returncode == 0 and "0 quota consumed" in r_dry_cw.stdout, r_dry_cw.stdout + r_dry_cw.stderr
     print("  -> PASS")
 
 

@@ -46,7 +46,7 @@
 1. **没指令绝不交，下发额度可免确认过夜自动 Commit + Scoring**：
    - **Codex 层**：`dispatch_codex.sh` 与 `audit_codex.sh` 物理清空 `KAGGLE_API_TOKEN`、`KAGGLE_KEY`、`KAGGLE_USERNAME`、`KAGGLE_CONFIG_DIR`，并在临时 `PATH` 拦截 `kaggle submit/push/create/version`。
    - **默认严格弹窗**：未授权时，`hooks/pre_tool_guard.py` 对所有提交/推送/上传入口一律返回 **`force_ask`**（无视 Always-Allow 缓存），绝不偷交。
-   - **睡前下发限额免确认（`submit_lease.py` + `PreToolUse` 自动令牌）**：当你在聊天里明确下发额度（如 *“今晚给你 3 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，不用我点确认”*）或手动运行 `submit_lease.py --grant --max-submits 3`，`PreToolUse` 会自动放行 kernel commit / dataset 上传（**不扣 scoring 次数**）以及 commit 成功后通过 `submit_kaggle.sh --wait-and-score` / `kaggle competitions submit` 提交 scoring，全程**免点击弹窗**；**默认到期时间严格对齐最近的北京时间早上 08:00（UTC 00:00，即 Kaggle 每日额度刷新点，如凌晨 2 点授权则自动 6 小时后到期）**，防止跨刷新误扣新一天的额度；用满 `N` 次或一到早 8 点立刻自动重新锁死回 `force_ask`，且同一句用户指令按 SHA-256 防重放，模型绝不能私自给自己续期！
+   - **睡前下发限额免确认（`submit_lease.py` + `PreToolUse`/`PostToolUse` 完工扣减令牌）**：当你在聊天里明确下发额度（如 *“给你 2 次 commit 机会，成功 finish 才算 1 次”* 或 *“今晚给你 3 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，不用我点确认”*）或手动运行 `submit_lease.py --grant --max-submits 3`，钩子全程**免点击放行**；**严格按「成功 finish（`COMPLETE`）才扣 1 次」结算**——如果 commit 失败报错，可直接修改代码再推，**不消耗 commit 或 scoring 次数**（`PostToolUse` 自动退还，或通过 `submit_lease.py --check-kaggle-status` 按 Kaggle 真实状态结算）；**默认到期时间严格对齐最近的北京时间早上 08:00（UTC 00:00，即 Kaggle 每日额度刷新点，如凌晨 2 点授权则自动 6 小时后到期）**，用满或一到早 8 点立刻自动锁回 `force_ask`，且同一句用户指令按 SHA-256 防重放，模型绝不能私自续期！
 2. **杜绝“谎报军情”与偷懒停机**：
    - `hooks/pre_tool_guard.py` 禁止 AGY 直接篡改已封存的 `locked/*` 以及机器账本 `registry/*.jsonl`、`state/loop_state.json`（`deny`）。
    - `hooks/stop_graduation_gate.py` 在活跃赛题会话中，未通过 6 条毕业门槛（或诚实预算熔断）并经由 `render_report.py` 输出机器原表前，驳回 AGY 提前停机。

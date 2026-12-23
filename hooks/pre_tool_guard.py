@@ -23,20 +23,25 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 from typing import Any, Dict, Optional, Tuple
 
-# Category A: Kernel commit & dataset artifact uploads (do NOT burn Kaggle daily scoring quota).
-COMMIT_UPLOAD_PATTERNS = [
-    r"\bkaggle\s+(kernels|k)\s+push\b",
+# Category A1: Dataset artifact uploads (support action; NEVER burns commit or scoring quota).
+DATASET_UPLOAD_PATTERNS = [
     r"\bkaggle\s+(datasets|d)\s+(create|version)\b",
     r"\bupload_dataset\.py\b",
-    r"\bkernels_push\s*\(",
     r"\bdataset_create_new\s*\(",
     r"\bdataset_create_version\s*\(",
 ]
 
-# Category B: Competition scoring submissions (consume granted scoring quota).
+# Category A2: Kernel commits (ONLY a successfully finished COMPLETE commit counts as 1!).
+KERNEL_COMMIT_PATTERNS = [
+    r"\bkaggle\s+(kernels|k)\s+push\b",
+    r"\bkernels_push\s*\(",
+]
+
+# Category B: Competition scoring submissions (ONLY a successful scoring submit counts as 1!).
 SCORING_SUBMIT_PATTERNS = [
     r"\bkaggle\s+(competitions|c)\s+submit\b",
     r"\bsubmit_kernel\.py\b",
@@ -88,7 +93,8 @@ EXPLICIT_SCORING_CMD_RE = re.compile(
 
 EXPLICIT_COMMIT_CMD_RE = re.compile(
     r"(?:允许|批准|可以|直接|自动|跳过(?:确认|限制)|不用(?:我)?(?:点击)?确认|下发|给它|给你)[^\n。！？!?]{0,20}(?:commit|kernels?\s*push|push|推送)"
-    r"|(?:commit\s*(?:和|与|并|并且|之后|后|成功))"
+    r"|(?:([0-9]+|[一二两三四五六七八九十])\s*(?:次|个)\s*commit)"
+    r"|(?:commit\s*(?:机会|次数|额度|和|与|并|并且|之后|后|成功))"
     r"|\b(?:auto[- ]?commit|allow\s+commit|commit\s+and\s+(?:auto[- ]?)?submit)\b",
     flags=re.IGNORECASE,
 )
@@ -97,6 +103,13 @@ COUNT_EXTRACT_RE = re.compile(
     r"([0-9]+|[一二两三四五六七八九十])\s*(?:次|个|份|发)\s*(?:线上)?(?:提交|候选|scoring|评分)"
     r"|(?:提交(?:次数|额度|名额)|(?:submits?|submissions?)\s*(?:quota|limit)?)\s*[:=：]?\s*([0-9]+|[一二两三四五六七八九十])"
     r"|\b([0-9]+)\s*(?:submits?|submissions?)\b",
+    flags=re.IGNORECASE,
+)
+
+COMMIT_COUNT_EXTRACT_RE = re.compile(
+    r"([0-9]+|[一二两三四五六七八九十])\s*(?:次|个)\s*(?:kernel\s*)?commit(?:机会|次数|额度)?"
+    r"|(?:commit\s*(?:机会|次数|额度))\s*[:=：]?\s*([0-9]+|[一二两三四五六七八九十])"
+    r"|\b([0-9]+)\s*commits?\b",
     flags=re.IGNORECASE,
 )
 
@@ -263,11 +276,11 @@ def parse_user_submit_authorization(last_user_input: str) -> Dict[str, Any]:
     """Parse explicit user authorization for commit / scoring / submission quota from host-verified lastUserInput."""
     text = (last_user_input or "").strip()
     if not text:
-        return {"allow_commit": False, "allow_scoring": False, "max_submits": 0}
+        return {"allow_commit": False, "allow_scoring": False, "max_submits": 0, "max_commits": 0}
 
     # Ignore pure questions asking about Kaggle rules (e.g. "每天可以提交几次?")
     if text.endswith(("?", "？")) and not re.search(r"(?:给你|下发|批准|允许|免确认|跳过确认|不用确认)", text):
-        return {"allow_commit": False, "allow_scoring": False, "max_submits": 0}
+        return {"allow_commit": False, "allow_scoring": False, "max_submits": 0, "max_commits": 0}
 
     scoring_negated = bool(NO_SUBMIT_NEGATION_RE.search(text))
     commit_negated = bool(NO_COMMIT_NEGATION_RE.search(text))
@@ -290,10 +303,27 @@ def parse_user_submit_authorization(last_user_input: str) -> Dict[str, Any]:
                         counts.append(v)
         max_submits = max(1, min(10, counts[0])) if counts else 1
 
+    max_commits = 0
+    if allow_commit:
+        c_counts = []
+        for m in COMMIT_COUNT_EXTRACT_RE.finditer(text):
+            for g in m.groups():
+                if g:
+                    v = _parse_int_token(g)
+                    if v is not None and v > 0:
+                        c_counts.append(v)
+        if c_counts:
+            max_commits = max(1, min(20, c_counts[0]))
+        elif max_submits > 0:
+            max_commits = max(max_submits * 2, 4)
+        else:
+            max_commits = 1
+
     return {
         "allow_commit": allow_commit,
         "allow_scoring": allow_scoring,
         "max_submits": max_submits,
+        "max_commits": max_commits,
     }
 
 
@@ -367,19 +397,80 @@ def _save_lease(comp_dir: pathlib.Path, lease: Dict[str, Any]) -> None:
     p.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def _extract_kernel_slug_from_cmd(cmd: str, cwd: str, comp_dir: Optional[pathlib.Path]) -> str:
+    m = re.search(r"--kernel-slug(?:=|\s+)(?:\"([^\"]+)\"|'([^']+)'|(\S+))", cmd)
+    if m:
+        return str(m.group(1) or m.group(2) or m.group(3) or "")
+    # Try -p <dir> or --kernel-dir <dir> -> read kernel-metadata.json['id']
+    m_dir = re.search(r"(?:-p|--kernel-dir)(?:=|\s+)(?:\"([^\"]+)\"|'([^']+)'|(\S+))", cmd)
+    kdir = None
+    if m_dir:
+        raw = m_dir.group(1) or m_dir.group(2) or m_dir.group(3)
+        p = pathlib.Path(os.path.expanduser(raw))
+        if not p.is_absolute() and cwd:
+            p = pathlib.Path(cwd) / p
+        kdir = p
+    elif comp_dir is not None:
+        kdir = comp_dir / "submission_kernel"
+    if kdir and (kdir / "kernel-metadata.json").exists():
+        try:
+            return str(json.loads((kdir / "kernel-metadata.json").read_text(encoding="utf-8")).get("id") or "")
+        except Exception:
+            pass
+    return ""
+
+
+def _settle_awaiting_commits_live(lease: Dict[str, Any]) -> None:
+    """Optionally settle awaiting async `kaggle kernels push` entries via fast 4s `kaggle kernels status` check."""
+    if os.environ.get("AGY2CDX_NO_LIVE_KAGGLE") == "1":
+        return
+    awaiting = list(lease.get("awaiting_commits") or [])
+    if not awaiting:
+        return
+    still_waiting = []
+    hist = list(lease.get("history") or [])
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for item in awaiting:
+        slug = str(item.get("kernel_slug") or "").strip()
+        if not slug:
+            still_waiting.append(item)
+            continue
+        try:
+            r = subprocess.run(["kaggle", "kernels", "status", slug], capture_output=True, text=True, timeout=4)
+            txt = (r.stdout or "") + "\n" + (r.stderr or "")
+        except Exception:
+            still_waiting.append(item)
+            continue
+        if re.search(r'has status "complete"|status.*complete', txt, flags=re.IGNORECASE):
+            lease["commits_finished"] = int(lease.get("commits_finished", lease.get("commits_used", 0))) + 1
+            lease["commits_used"] = lease["commits_finished"]
+            hist.append({"timestamp_utc": now_iso, "action": "KERNEL_COMMIT_ASYNC", "outcome": "COMMIT_COMPLETE_CONSUMED", "kernel_slug": slug})
+        elif re.search(r'has status "(?:error|cancel)|status.*(?:error|cancel)', txt, flags=re.IGNORECASE):
+            hist.append({"timestamp_utc": now_iso, "action": "KERNEL_COMMIT_ASYNC", "outcome": "FAILED_NOT_CONSUMED", "kernel_slug": slug})
+        else:
+            still_waiting.append(item)
+    lease["awaiting_commits"] = still_waiting
+    lease["history"] = hist[-60:]
+
+
 def _classify_external_action(cmd: str) -> Optional[Tuple[str, str]]:
-    """Return ('LEASE_GRANT'|'COMMIT_OR_UPLOAD'|'SCORING_SUBMIT', matched_pattern) or None."""
+    """Return ('LEASE_GRANT'|'DATASET_UPLOAD'|'KERNEL_COMMIT_SYNC'|'KERNEL_COMMIT_ASYNC'|'SCORING_SUBMIT', pattern) or None."""
     if re.search(LEASE_GRANT_PATTERN, cmd, flags=re.IGNORECASE):
         return ("LEASE_GRANT", LEASE_GRANT_PATTERN)
-    # submit_kaggle.sh --commit-only counts as COMMIT_OR_UPLOAD (does NOT burn scoring quota)
+    # submit_kaggle.sh --commit-only counts as kernel commit (sync if --wait, else async); does NOT burn scoring quota
     if re.search(r"\bsubmit_kaggle\.sh\b", cmd, flags=re.IGNORECASE) and "--commit-only" in cmd:
-        return ("COMMIT_OR_UPLOAD", r"\bsubmit_kaggle\.sh\b.*--commit-only")
+        if "--wait" in cmd:
+            return ("KERNEL_COMMIT_SYNC", r"\bsubmit_kaggle\.sh\b.*--commit-only.*--wait")
+        return ("KERNEL_COMMIT_ASYNC", r"\bsubmit_kaggle\.sh\b.*--commit-only")
     for pat in SCORING_SUBMIT_PATTERNS:
         if re.search(pat, cmd, flags=re.IGNORECASE):
             return ("SCORING_SUBMIT", pat)
-    for pat in COMMIT_UPLOAD_PATTERNS:
+    for pat in KERNEL_COMMIT_PATTERNS:
         if re.search(pat, cmd, flags=re.IGNORECASE):
-            return ("COMMIT_OR_UPLOAD", pat)
+            return ("KERNEL_COMMIT_ASYNC", pat)
+    for pat in DATASET_UPLOAD_PATTERNS:
+        if re.search(pat, cmd, flags=re.IGNORECASE):
+            return ("DATASET_UPLOAD", pat)
     return None
 
 
@@ -390,6 +481,7 @@ def _try_authorize_via_lease(
     workspace_paths: list[str],
     last_user_input: str,
     conversation_id: str,
+    tool_call_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Return {'decision': 'allow', ...} if covered by an active lease or fresh explicit user authorization; else None."""
     comp_dir = find_comp_dir_for_binding(cmd, cwd, workspace_paths)
@@ -406,9 +498,11 @@ def _try_authorize_via_lease(
             return None
         commit_only_req = "--commit-only" in cmd
         m_sub = re.search(r"--max-submits(?:=|\s+)(\d+)", cmd)
+        m_com = re.search(r"--max-commits(?:=|\s+)(\d+)", cmd)
         req_submits = 0 if commit_only_req else (int(m_sub.group(1)) if m_sub else 1)
+        req_commits = int(m_com.group(1)) if m_com else 0
         if commit_only_req:
-            if auth["allow_commit"]:
+            if auth["allow_commit"] and (req_commits == 0 or req_commits <= max(auth["max_commits"], 1)):
                 _record_consumed_prompt(comp_dir, phash)
                 return {"decision": "allow", "reason": "AGY2CDX SUBMIT LEASE: Auto-approved commit-only lease from explicit user prompt."}
             return None
@@ -420,16 +514,37 @@ def _try_authorize_via_lease(
             }
         return None
 
-    # 1. Check existing active, non-expired lease
+    # 1. Check existing active, non-expired lease (and settle any awaiting async kernel commits via live Kaggle check)
     lease = _load_active_lease(comp_dir)
+    if lease is not None and action_kind in ("KERNEL_COMMIT_SYNC", "KERNEL_COMMIT_ASYNC"):
+        _settle_awaiting_commits_live(lease)
+        # Re-check exhaustion after live settlement
+        sub_fin_chk = int(lease.get("submits_finished", lease.get("submits_used", 0)))
+        com_fin_chk = int(lease.get("commits_finished", lease.get("commits_used", 0)))
+        rem_sub_chk = max(0, int(lease.get("max_submits", 0)) - sub_fin_chk) if lease.get("allow_scoring") else 0
+        rem_com_chk = max(0, int(lease.get("max_commits", 0)) - com_fin_chk) if lease.get("allow_commit") else 0
+        if (not lease.get("allow_scoring") or rem_sub_chk == 0) and (not lease.get("allow_commit") or rem_com_chk == 0):
+            lease["active"] = False
+            lease["status"] = "EXHAUSTED"
+        _save_lease(comp_dir, lease)
 
     def _lease_can_cover(ls: Optional[Dict[str, Any]]) -> bool:
         if not ls or not ls.get("active"):
             return False
-        if action_kind == "COMMIT_OR_UPLOAD":
-            return bool(ls.get("allow_commit")) and int(ls.get("commits_used", 0)) < int(ls.get("max_commits", 0))
+        in_fl = ls.get("in_flight") or {}
+        if action_kind == "DATASET_UPLOAD":
+            return bool(ls.get("allow_commit"))
+        if action_kind in ("KERNEL_COMMIT_SYNC", "KERNEL_COMMIT_ASYNC"):
+            com_fin = int(ls.get("commits_finished", ls.get("commits_used", 0)))
+            max_com = int(ls.get("max_commits", 0))
+            attempts = int(ls.get("commit_attempts", 0))
+            max_attempts = int(ls.get("max_commit_attempts", max(max_com * 10, 30)))
+            # Only FINISHED commits consume quota; failed commits can be fixed and re-pushed freely (up to anti-spam fuse)!
+            return bool(ls.get("allow_commit")) and com_fin < max_com and attempts < max_attempts
         if action_kind == "SCORING_SUBMIT":
-            return bool(ls.get("allow_scoring")) and int(ls.get("submits_used", 0)) < int(ls.get("max_submits", 0))
+            sub_fin = int(ls.get("submits_finished", ls.get("submits_used", 0)))
+            in_fl_sub = sum(1 for v in in_fl.values() if v.get("kind") == "SCORING_SUBMIT")
+            return bool(ls.get("allow_scoring")) and (sub_fin + in_fl_sub) < int(ls.get("max_submits", 0))
         return False
 
     # 2. If no active covering lease yet, check if host-verified lastUserInput is a FRESH explicit user authorization
@@ -438,7 +553,7 @@ def _try_authorize_via_lease(
         if phash not in _load_consumed_prompts(comp_dir):
             auth = parse_user_submit_authorization(last_user_input)
             can_mint = (
-                (action_kind == "COMMIT_OR_UPLOAD" and auth["allow_commit"])
+                (action_kind in ("KERNEL_COMMIT_SYNC", "KERNEL_COMMIT_ASYNC", "DATASET_UPLOAD") and auth["allow_commit"])
                 or (action_kind == "SCORING_SUBMIT" and auth["allow_scoring"])
             )
             if can_mint:
@@ -447,7 +562,7 @@ def _try_authorize_via_lease(
                 expires_utc = expires_bj.astimezone(datetime.timezone.utc)
                 ttl_h = round((expires_utc - now).total_seconds() / 3600.0, 3)
                 max_sub = int(auth["max_submits"]) if auth["allow_scoring"] else 0
-                max_com = max(max_sub * 4, 12)
+                max_com = int(auth["max_commits"]) if auth["allow_commit"] else 0
                 lease = {
                     "active": True,
                     "status": "ACTIVE",
@@ -457,12 +572,20 @@ def _try_authorize_via_lease(
                     "expires_at_beijing": expires_bj.isoformat(),
                     "expiry_policy": "next_beijing_08_00",
                     "ttl_hours": ttl_h,
+                    "consumption_policy": "finished_only",
                     "allow_commit": bool(auth["allow_commit"]),
                     "allow_scoring": bool(auth["allow_scoring"]),
                     "max_submits": max_sub,
+                    "submits_finished": 0,
                     "submits_used": 0,
                     "max_commits": max_com,
+                    "commits_finished": 0,
                     "commits_used": 0,
+                    "commit_attempts": 0,
+                    "max_commit_attempts": max(max_com * 10, 30),
+                    "uploads_finished": 0,
+                    "in_flight": {},
+                    "awaiting_commits": [],
                     "note": last_user_input.strip()[:160],
                     "history": [],
                 }
@@ -472,33 +595,34 @@ def _try_authorize_via_lease(
     if not _lease_can_cover(lease) or lease is None:
         return None
 
-    # 3. Consume 1 unit from lease (skip quota deduction on --dry-run)
+    # 3. Record reservation in `in_flight` (settled by PostToolUse ONLY on success; failures refund 100%!)
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     if not is_dry_run:
-        if action_kind == "COMMIT_OR_UPLOAD":
-            lease["commits_used"] = int(lease.get("commits_used", 0)) + 1
-        elif action_kind == "SCORING_SUBMIT":
-            lease["submits_used"] = int(lease.get("submits_used", 0)) + 1
-
-        hist = list(lease.get("history") or [])
-        hist.append({"timestamp_utc": now_iso, "action": action_kind, "cmd": cmd[:180]})
-        lease["history"] = hist[-50:]
-
-        rem_sub = max(0, int(lease.get("max_submits", 0)) - int(lease.get("submits_used", 0))) if lease.get("allow_scoring") else 0
-        rem_com = max(0, int(lease.get("max_commits", 0)) - int(lease.get("commits_used", 0))) if lease.get("allow_commit") else 0
-        if (not lease.get("allow_scoring") or rem_sub == 0) and (not lease.get("allow_commit") or rem_com == 0):
-            lease["active"] = False
-            lease["status"] = "EXHAUSTED"
+        in_fl = dict(lease.get("in_flight") or {})
+        res_id = tool_call_id or f"call_{now_iso}_{len(in_fl)}"
+        kslug = _extract_kernel_slug_from_cmd(cmd, cwd, comp_dir) if action_kind in ("KERNEL_COMMIT_SYNC", "KERNEL_COMMIT_ASYNC", "SCORING_SUBMIT") else ""
+        if action_kind in ("KERNEL_COMMIT_SYNC", "KERNEL_COMMIT_ASYNC"):
+            lease["commit_attempts"] = int(lease.get("commit_attempts", 0)) + 1
+        in_fl[res_id] = {
+            "kind": action_kind,
+            "started_at_utc": now_iso,
+            "kernel_slug": kslug,
+            "also_waited_commit": (action_kind == "SCORING_SUBMIT" and "--wait-and-score" in cmd),
+            "cmd": cmd[:180],
+        }
+        lease["in_flight"] = in_fl
         _save_lease(comp_dir, lease)
 
-    rem_sub_now = max(0, int(lease.get("max_submits", 0)) - int(lease.get("submits_used", 0))) if lease.get("allow_scoring") else 0
+    sub_fin = int(lease.get("submits_finished", lease.get("submits_used", 0)))
+    com_fin = int(lease.get("commits_finished", lease.get("commits_used", 0)))
     exp_bj_str = str(lease.get("expires_at_beijing") or lease.get("expires_at_utc") or "")
     return {
         "decision": "allow",
         "reason": (
             f"AGY2CDX SUBMIT LEASE ({action_kind}): Allowed under active user-authorized lease "
-            f"(scoring used={lease.get('submits_used', 0)}/{lease.get('max_submits', 0)}, remaining={rem_sub_now}; "
-            f"commits used={lease.get('commits_used', 0)}/{lease.get('max_commits', 0)}; expires={exp_bj_str})."
+            f"(finished_only policy: scoring finished={sub_fin}/{lease.get('max_submits', 0)}, "
+            f"commits finished={com_fin}/{lease.get('max_commits', 0)}, "
+            f"attempts={lease.get('commit_attempts', 0)}; expires={exp_bj_str})."
         ),
     }
 
@@ -509,6 +633,7 @@ def check_run_command(
     workspace_paths: list[str],
     last_user_input: str = "",
     conversation_id: str = "",
+    tool_call_id: str = "",
 ) -> Optional[Dict[str, Any]]:
     cmd = args.get("CommandLine") or args.get("commandLine") or ""
     if not cmd:
@@ -518,7 +643,7 @@ def check_run_command(
     classified = _classify_external_action(cmd)
     if classified is not None:
         action_kind, pat = classified
-        allowed = _try_authorize_via_lease(action_kind, cmd, cwd, workspace_paths, last_user_input, conversation_id)
+        allowed = _try_authorize_via_lease(action_kind, cmd, cwd, workspace_paths, last_user_input, conversation_id, tool_call_id)
         if allowed is not None:
             return allowed
         return {
@@ -627,6 +752,7 @@ def main() -> int:
 
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name") or "").lower()
+    tool_call_id = str(tool_call.get("id") or "").strip()
     args = tool_call.get("args") or {}
     cwd = str(payload.get("cwd") or "")
     workspace_paths = [str(p) for p in (payload.get("workspacePaths") or [])]
@@ -637,7 +763,7 @@ def main() -> int:
     if tool_name in ("write_file", "edit_file"):
         decision = check_file_tool(tool_name, args)
     elif tool_name == "run_command":
-        decision = check_run_command(args, cwd, workspace_paths, last_user_input, conversation_id)
+        decision = check_run_command(args, cwd, workspace_paths, last_user_input, conversation_id, tool_call_id)
         if decision is None or decision.get("decision") == "allow":
             cmd = str(args.get("CommandLine") or args.get("commandLine") or "")
             bind_loop_owner(cmd, cwd, workspace_paths, conversation_id)
