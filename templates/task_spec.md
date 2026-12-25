@@ -13,7 +13,11 @@
 - **Surgical restraint & High-Anchor Qualitative Discipline**:
   - When iterating on an already strong notebook (`--delicate-regime`): stay focused on ONE clear hypothesis — do NOT refactor unrelated code, do NOT bundle multiple independent ideas, and NEVER silently edit random seeds, fold splits, or model hyperparameters during post-processing (checked via `scripts/diff_budget_guard.py`, judged qualitatively rather than by rigid line count).
   - If adding a custom module or conflict-row post-processing (`surgical_override`): target ONLY high-confidence conflict rows (`modification_rate <= 5%`, `surgical_precision >= 70%` — better to flip fewer than cause collateral damage).
-  - Respect diminishing marginal returns: a tiny, ultra-certain, non-overfit micro-gain (`+0.0001`, ≥80% fold wins, zero degradation) is GOLD; NEVER stack multiple unverified edits hoping for a dramatic LB jump!
+  - Respect diminishing marginal returns: a tiny, ultra-certain, non-overfit micro-gain (`+0.0001`, ≥80% fold wins, zero degradation) is worth preserving conservatively — NEVER over-hype it as a breakthrough and NEVER stack multiple unverified edits hoping for a dramatic LB jump!
+- **Sober Pre-Mortem & Online LB Skepticism (MANDATORY — default Null Hypothesis = 0 real online gain)**:
+  - **Top 2 ways this idea could overfit locally or fail on online LB**:
+  - **Hard Kill Criteria** (exact failure condition upon which we discard this direction immediately with zero excuse-making):
+  - **Online LB transfer uncertainty** (compare expected gain vs `lb_noise` / historical CV-LB gap volatility — do NOT predict a target LB score):
 - **Runtime / Timeout & `< 1 MB` Code Size safety**:
   - Keep inference/post-processing vectorized (NO slow Python row loops like `iterrows()`/`.apply(axis=1)` on test set); projected Kaggle hidden-test runtime MUST stay `<= 70%` of official timeout limit.
   - Submitted kernel code (`submission_kernel/`) MUST be strictly `< 1 MB` (`< 1,048,576` bytes, official Kaggle limit). NEVER inline lookup tables, weights, large dicts/arrays, or heavy notebook cell outputs — offload artifacts to a private Kaggle Dataset and strip outputs!

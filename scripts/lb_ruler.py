@@ -73,6 +73,7 @@ def assess_gap_stability(probes: List[Dict[str, Any]], higher_is_better: bool) -
 
     return {
         "grade": grade,
+        "gap_std": round(lag_std, 6),
         "latest_gap_lb_minus_cv": round(gaps[-1], 6),
         "first_gap_lb_minus_cv": round(gaps[0], 6),
     }

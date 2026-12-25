@@ -512,6 +512,60 @@ def main() -> int:
                 f"已连续 {streak} 轮都在微调「{action_tag}」且未出可靠提升，建议切换方向或回溯此前高潜力分支{sh_hint}。"
             )
 
+    # Sober Anti-Optimism Assessment (machine-computed; prevents hyping tiny gains or overconfidence on online LB)
+    ci_low_val = float(bootstrap.get("ci_low", 0.0))
+    if verdict == "REJECT":
+        gain_tier_cn = "无有效提升（已拒绝）"
+    elif suspicious_jump:
+        gain_tier_cn = "异常大幅波动（高危：默认先怀疑泄漏或过拟合，严禁当成突破）"
+    elif rel_gain < 0.001 or (delta_vs_best > 0 and ci_low_val < 0.25 * delta_vs_best):
+        gain_tier_cn = "微弱边际信号（幅度很小或置信下界偏窄，严禁吹成突破）"
+    elif rel_gain < 0.005:
+        gain_tier_cn = "小幅边际改进（谨慎微调留存，非突破）"
+    else:
+        gain_tier_cn = "中等本地正信号（尚未过锁箱与线上证实，严禁提前开香槟）"
+
+    hist_gap_std = None
+    n_probes_cur = 0
+    align_grade_cur = ""
+    if ruler_path.exists():
+        rs_cur = cio.load_json(ruler_path)
+        n_probes_cur = int(rs_cur.get("n_probes", 0))
+        align_grade_cur = str(rs_cur.get("alignment_grade") or "")
+        if rs_cur.get("status") == "CALIBRATED":
+            gs_val = (rs_cur.get("gap_stability") or {}).get("gap_std")
+            if isinstance(gs_val, (int, float)):
+                hist_gap_std = float(gs_val)
+
+    within_hist_gap_noise = bool(hist_gap_std is not None and hist_gap_std > 1e-9 and delta_vs_best > 0 and delta_vs_best < hist_gap_std)
+    if n_probes_cur < int(ruler_cfg.get("min_probes_to_calibrate", 3)):
+        lb_transfer_reality_check = (
+            f"线上迁移把握极低：目前仅有 {n_probes_cur} 次线上出分（不足 3 次），"
+            "尚无统计证据证明本地涨分能复现到线上，严禁预测线上必涨！"
+        )
+    elif within_hist_gap_noise:
+        lb_transfer_reality_check = (
+            f"线上复现高度警惕：本次本地涨幅（+{delta_vs_best:.6f}）小于历史本地与线上分差的自然波动"
+            f"（约 ±{hist_gap_std:.6f}），线上实测完全可能持平甚至微跌，切勿盲目自信！"
+        )
+    elif align_grade_cur and align_grade_cur != "高度一致":
+        lb_transfer_reality_check = (
+            f"线上复现谨慎：历史线上方向评级仅为「{align_grade_cur}」，存在背离先例，线上复现无保障。"
+        )
+    else:
+        lb_transfer_reality_check = (
+            "线上复现参考：历史方向虽一致，但单次 Public LB 仍受测试集抽样噪声与 Private 抖动影响，只认实测不提前预测分数。"
+        )
+
+    sober_assessment = {
+        "gain_tier_cn": gain_tier_cn,
+        "relative_gain_pct": round(rel_gain * 100.0, 4),
+        "conservative_gain_ci_low": round(ci_low_val, 6),
+        "historical_gap_std": round(hist_gap_std, 6) if hist_gap_std is not None else None,
+        "within_historical_gap_noise": within_hist_gap_noise,
+        "lb_transfer_reality_check": lb_transfer_reality_check,
+    }
+
     report = {
         "timestamp_utc": now_iso,
         "exp_id": args.exp_id,
@@ -543,6 +597,7 @@ def main() -> int:
         "domain_slices": domain_slice_info,
         "delicate_regime": delicate_info,
         "lb_ruler": ruler_eval,
+        "sober_assessment": sober_assessment,
         "mono_loop_advisory": mono_loop_advisory,
         "suspicious_jump": suspicious_jump,
         "suspicious_reasons": suspicious_reasons,
@@ -567,6 +622,7 @@ def main() -> int:
 
     state["experiments_run"] = int(state.get("experiments_run", 0)) + 1
     state["mono_loop_advisory"] = mono_loop_advisory
+    state["latest_sober_assessment"] = sober_assessment
     if verdict == "VERIFIED_BEST":
         state["best_exp_id"] = args.exp_id
         state["best_cv"] = overall_cv

@@ -2522,6 +2522,143 @@ def test_parallel_wait_time_brainstorm_codex(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root: pathlib.Path) -> None:
+    print("[TEST 25] Sober Anti-Optimism Gain Classifier, LB Volatility Warning & PreInvocation Cold-Water Hook...")
+    comp_dir = tmp_root / "sober_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "sober-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(2525)
+    n = 1500
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i])])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(200):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n)
+    test_arr = rng.normal(10.0, 2.0, size=200)
+    p_idx = np.arange(50, dtype=np.int64)
+
+    def eval_run(eid: str, scale: float, is_anc: bool = False):
+        ed = comp_dir / "experiments" / eid
+        ed.mkdir(parents=True, exist_ok=True)
+        oof = y_true + scale * noise
+        np.save(ed / "oof_pred.npy", oof)
+        np.save(ed / "test_pred.npy", test_arr)
+        np.save(ed / "parity_val_indices.npy", p_idx)
+        np.save(ed / "parity_val_pred.npy", oof[p_idx])
+        cmd = [
+            sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+            "--comp-dir", str(comp_dir), "--exp-id", eid,
+            "--oof", str(ed / "oof_pred.npy"), "--test", str(ed / "test_pred.npy"),
+            "--action-tag", "postprocess", "--hypothesis", eid,
+        ]
+        if is_anc:
+            cmd.append("--is-anchor")
+        else:
+            cmd += ["--parity-pred", str(ed / "parity_val_pred.npy"), "--parity-idx", str(ed / "parity_val_indices.npy")]
+        r = run(cmd)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)["steps"]["evaluate"]["output"]
+
+    eval_run("exp_000_anchor", 1.000, is_anc=True)
+    # Tiny micro-gain (< 0.1%): MUST be classified as 微弱边际信号 (NEVER 突破!) & low LB confidence (<3 probes)
+    ev1 = eval_run("exp_001_tiny", 0.9994)
+    assert ev1["verdict"] == "VERIFIED_BEST"
+    sa1 = ev1["sober_assessment"]
+    assert "微弱边际信号" in sa1["gain_tier_cn"] and "严禁吹成突破" in sa1["gain_tier_cn"]
+    assert "不足 3 次" in sa1["lb_transfer_reality_check"]
+
+    # Add 1 rejected run + 3 noisy LB probes with gap_std ~0.015 so next tiny gain triggers within_historical_gap_noise!
+    eval_run("exp_002_rej", 1.010)
+    ev3 = eval_run("exp_003_step2", 0.9960)
+    ev4 = eval_run("exp_004_step3", 0.9930)
+    anchors_p = comp_dir / "registry" / "lb_anchors.jsonl"
+    for eid, ev_o, lb_val in (
+        ("exp_001_tiny", ev1, ev1["overall_cv"] + 0.005),
+        ("exp_003_step2", ev3, ev3["overall_cv"] + 0.035),
+        ("exp_004_step3", ev4, ev4["overall_cv"] - 0.005),
+    ):
+        with anchors_p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "timestamp_utc": "2026-12-25T00:00:00+00:00",
+                "exp_id": eid, "local_cv": ev_o["overall_cv"], "public_lb": lb_val, "status": "SCORED",
+            }) + "\n")
+    r_cal = run([sys.executable, str(SCRIPTS_DIR / "lb_ruler.py"), "--comp-dir", str(comp_dir), "--calibrate"])
+    assert r_cal.returncode == 0
+    cal = json.loads(r_cal.stdout)
+    assert cal["gap_stability"]["gap_std"] > 0.01
+
+    # Next tiny gain (+0.0006 << gap_std ~0.017) -> MUST flag within_historical_gap_noise!
+    ev5 = eval_run("exp_005_tiny_vs_gap", 0.9924)
+    assert ev5["verdict"] == "VERIFIED_BEST"
+    sa5 = ev5["sober_assessment"]
+    assert sa5["within_historical_gap_noise"] is True
+    assert "小于历史本地与线上分差的自然波动" in sa5["lb_transfer_reality_check"]
+
+    # Plain-Chinese report MUST show 冷静定级 + 线上复现冷静评估
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0
+    assert "冷静定级（防夸大微涨）" in r_rep.stdout and "线上复现冷静评估" in r_rep.stdout
+
+    # Test PreInvocation sober reality anchor hook
+    sober_hook = [sys.executable, str(HOOKS_DIR / "pre_invocation_sober_anchor.py")]
+    (comp_dir / "state" / "loop_owner.json").write_text(json.dumps({"owner_conversation_id": "owner-c1"}), encoding="utf-8")
+
+    # 1) invocationNum > 0 -> silent (empty injectSteps)
+    r_i1 = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 1, "conversationId": "owner-c1",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert r_i1.returncode == 0 and json.loads(r_i1.stdout)["injectSteps"] == []
+
+    # 2) /btw branch or non-owner -> silent
+    r_btw = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 0, "conversationId": "owner-c1", "lastUserInput": "/btw 问个问题",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_btw.stdout)["injectSteps"] == []
+    r_non = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 0, "conversationId": "other-tab",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert json.loads(r_non.stdout)["injectSteps"] == []
+
+    # 3) Owner turn start (invocationNum == 0) -> strict PreInvocationHookResult schema with sober facts!
+    r_ok = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 0, "conversationId": "owner-c1", "lastUserInput": "刚才涨了0.0006能直接交了吗",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert r_ok.returncode == 0, r_ok.stderr
+    out_ok = json.loads(r_ok.stdout)
+    assert set(out_ok.keys()) == {"injectSteps", "terminationBehavior"} and out_ok["terminationBehavior"] == ""
+    msg = out_ok["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "冷静校准" in msg and "真实命中率" in msg and "严禁预测具体线上 LB 分数" in msg
+
+    # Verify install_guards.sh installs all 4 hook events (PreToolUse, PostToolUse, PreInvocation, Stop)
+    tmp_hooks = tmp_root / "hooks_4events.json"
+    assert run(["bash", str(SCRIPTS_DIR / "install_guards.sh"), "--hooks-file", str(tmp_hooks)]).returncode == 0
+    hk = json.loads(tmp_hooks.read_text(encoding="utf-8"))["agy2cdx-kaggle-guard"]
+    assert all(k in hk for k in ("PreToolUse", "PostToolUse", "PreInvocation", "Stop"))
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -2559,8 +2696,9 @@ def main() -> int:
         test_full_pipeline_fixed_seed_ab(tmp_root)
         test_tunnel_protection_and_safe_download(tmp_root)
         test_parallel_wait_time_brainstorm_codex(tmp_root)
+        test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root)
 
-    print("\nALL 24 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 25 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

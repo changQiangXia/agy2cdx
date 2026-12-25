@@ -214,8 +214,16 @@ def main() -> int:
             sl = nd.get("slice_check") or {}
             rl = be.get("lb_ruler") or {}
             dr = be.get("delicate_regime") or {}
+            sa = be.get("sober_assessment") or {}
 
             lines.append(f"- **相比初始基线净提升**：`{fmt_signed(be.get('delta_vs_anchor'))}`")
+            if sa:
+                ci_low_s = fmt_signed(sa.get("conservative_gain_ci_low"))
+                lines.append(
+                    f"- **冷静定级（防夸大微涨）**：**{sa.get('gain_tier_cn', '-')}**（本步相对幅度 `{sa.get('relative_gain_pct', 0)}%`，重复抽样保守下界 `ci_low = {ci_low_s}`）"
+                )
+                if sa.get("lb_transfer_reality_check"):
+                    lines.append(f"- **线上复现冷静评估**：{sa.get('lb_transfer_reality_check')}")
             if be.get("fold_wins") is not None:
                 lines.append(
                     f"- **各折交叉验证表现**：`{be.get('fold_wins')}/{be.get('n_folds')}` 折变好，最差一折变化 `{fmt_signed(nd.get('worst_fold_delta'))}`（{'✅ 没有拆东墙补西墙' if nd.get('passed', True) else '⚠️ 存在局部掉分'}）"

@@ -41,6 +41,10 @@ description: >-
     - Collaborate with Codex (**read-only**) via [brainstorm_codex.sh](./scripts/brainstorm_codex.sh) (`--running-job "<desc>"`) to produce 3–5 orthogonal, non-duplicate, zero-magic-number next-step hypotheses (`state/parallel_ideas_latest.md`);
     - Pre-draft 1–3 ready-to-fire `tasks/<next_exp>_spec.md` specs (and `pre_exec_leakage` audit any queued training scripts), or — when the long job runs remotely on Colab/Kaggle and AutoDL CPU is free — execute 1–2 **pure CPU-only** Arena contenders on cached `backbones/` in separate `experiments/<other_id>/` folders;
     - Once 2–3 solid next moves are queued, stop busywork cleanly and wait reactively for job completion!
+13. **Sober Calibration & Zero-Hype Reporting (冷静铁律：严禁把微涨吹成突破、严禁对线上 LB 盲目自信)**:
+    - **Default Null Hypothesis = 0 Online Gain**: Treat every local CV gain before Graduation + 10% Lockbox + real online LB confirmation as an unverified candidate signal. **NEVER** use hype language (`重大突破`, `飞跃`, `质变`, `稳涨`, `必涨`, `方向已被证实`, `冲牌稳了`) for tiny/marginal gains — quote the machine-assigned `sober_assessment.gain_tier_cn` and conservative Bootstrap lower bound `ci_low` verbatim!
+    - **Zero Online LB Overconfidence**: NEVER predict an exact future Public/Private LB score or guarantee online transfer! Always compare local gain against `lb_noise.py` AND historical CV-LB volatility (`gap_std` in `state/lb_ruler.json`): if `n_probes < 3` or `delta < gap_std`, explicitly tell the user that online LB could easily stay flat or dip! If online LB drops, treat overfitting / leakage / inference skew as the #1 default suspect — NEVER lazily blame "Public LB noise" first.
+    - **Bad News First, Zero Excuse-Making**: In every progress update, report **1) rejections, worst-fold/slice risks, and online transfer uncertainty** BEFORE citing point-estimate gains. A rejected experiment is simply rejected — never spin it as "almost worked" or "proves the direction is right".
 
 ---
 

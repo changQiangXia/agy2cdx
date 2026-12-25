@@ -47,7 +47,7 @@ if [[ -z "${HOOKS_FILE}" ]]; then
   fi
 fi
 
-chmod +x "${REPO_ROOT}/hooks/pre_tool_guard.py" "${REPO_ROOT}/hooks/post_tool_lease_settle.py" "${REPO_ROOT}/hooks/stop_graduation_gate.py"
+chmod +x "${REPO_ROOT}/hooks/pre_tool_guard.py" "${REPO_ROOT}/hooks/post_tool_lease_settle.py" "${REPO_ROOT}/hooks/pre_invocation_sober_anchor.py" "${REPO_ROOT}/hooks/stop_graduation_gate.py"
 
 python3 - "${ACTION}" "${HOOKS_FILE}" "${REPO_ROOT}" <<'PY'
 import json
@@ -91,6 +91,7 @@ if action == "uninstall":
 
 pre_script = str(pathlib.Path(repo_root) / "hooks" / "pre_tool_guard.py")
 post_script = str(pathlib.Path(repo_root) / "hooks" / "post_tool_lease_settle.py")
+sober_script = str(pathlib.Path(repo_root) / "hooks" / "pre_invocation_sober_anchor.py")
 stop_script = str(pathlib.Path(repo_root) / "hooks" / "stop_graduation_gate.py")
 
 data[HOOK_KEY] = {
@@ -119,6 +120,13 @@ data[HOOK_KEY] = {
             ],
         }
     ],
+    "PreInvocation": [
+        {
+            "type": "command",
+            "command": f"python3 \"{sober_script}\"",
+            "timeout": 10,
+        }
+    ],
     "Stop": [
         {
             "type": "command",
@@ -131,7 +139,8 @@ data[HOOK_KEY] = {
 hooks_path.parent.mkdir(parents=True, exist_ok=True)
 hooks_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print(f"[agy2cdx] Installed '{HOOK_KEY}' into {hooks_path}")
-print(f"  - PreToolUse:  {pre_script}")
-print(f"  - PostToolUse: {post_script}")
-print(f"  - Stop:        {stop_script}")
+print(f"  - PreToolUse:    {pre_script}")
+print(f"  - PostToolUse:   {post_script}")
+print(f"  - PreInvocation: {sober_script}")
+print(f"  - Stop:          {stop_script}")
 PY
