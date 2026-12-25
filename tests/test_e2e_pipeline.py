@@ -2578,11 +2578,12 @@ def test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root: pathl
         return json.loads(r.stdout)["steps"]["evaluate"]["output"]
 
     eval_run("exp_000_anchor", 1.000, is_anc=True)
-    # Tiny micro-gain (< 0.1%): MUST be classified as 微弱边际信号 (NEVER 突破!) & low LB confidence (<3 probes)
+    # High-certainty micro-gain (5/5 folds, tight CI): MUST NOT be rigidly belittled by fixed % cutoff,
+    # recognized as 高确定性本地有效提优 while still keeping honest LB transfer skepticism (<3 probes)!
     ev1 = eval_run("exp_001_tiny", 0.9994)
     assert ev1["verdict"] == "VERIFIED_BEST"
     sa1 = ev1["sober_assessment"]
-    assert "微弱边际信号" in sa1["gain_tier_cn"] and "严禁吹成突破" in sa1["gain_tier_cn"]
+    assert "高确定性本地有效提优" in sa1["gain_tier_cn"] and "待锁箱与线上实测确认" in sa1["gain_tier_cn"]
     assert "不足 3 次" in sa1["lb_transfer_reality_check"]
 
     # Add 1 rejected run + 3 noisy LB probes with gap_std ~0.015 so next tiny gain triggers within_historical_gap_noise!
@@ -2605,17 +2606,17 @@ def test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root: pathl
     cal = json.loads(r_cal.stdout)
     assert cal["gap_stability"]["gap_std"] > 0.01
 
-    # Next tiny gain (+0.0006 << gap_std ~0.017) -> MUST flag within_historical_gap_noise!
+    # Next tiny gain (+0.0006 << gap_std ~0.017) -> MUST flag within_historical_gap_noise calmly (still acknowledging cumulative value!)
     ev5 = eval_run("exp_005_tiny_vs_gap", 0.9924)
     assert ev5["verdict"] == "VERIFIED_BEST"
     sa5 = ev5["sober_assessment"]
     assert sa5["within_historical_gap_noise"] is True
-    assert "小于历史本地与线上分差的自然波动" in sa5["lb_transfer_reality_check"]
+    assert "小于历史 CV-LB 分差波动" in sa5["lb_transfer_reality_check"] and "累积价值" in sa5["lb_transfer_reality_check"]
 
-    # Plain-Chinese report MUST show 冷静定级 + 线上复现冷静评估
+    # Plain-Chinese report MUST show 确定性冷静定级 + 线上复现冷静评估
     r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
     assert r_rep.returncode == 0
-    assert "冷静定级（防夸大微涨）" in r_rep.stdout and "线上复现冷静评估" in r_rep.stdout
+    assert "确定性冷静定级" in r_rep.stdout and "线上复现冷静评估" in r_rep.stdout
 
     # Test PreInvocation sober reality anchor hook
     sober_hook = [sys.executable, str(HOOKS_DIR / "pre_invocation_sober_anchor.py")]

@@ -220,7 +220,7 @@ def main() -> int:
             if sa:
                 ci_low_s = fmt_signed(sa.get("conservative_gain_ci_low"))
                 lines.append(
-                    f"- **冷静定级（防夸大微涨）**：**{sa.get('gain_tier_cn', '-')}**（本步相对幅度 `{sa.get('relative_gain_pct', 0)}%`，重复抽样保守下界 `ci_low = {ci_low_s}`）"
+                    f"- **确定性冷静定级**：**{sa.get('gain_tier_cn', '-')}**（重复抽样保守下界 `ci_low = {ci_low_s}`，下界占点估计比例 `{float(sa.get('ci_tightness_ratio') or 0) * 100:.0f}%`）"
                 )
                 if sa.get("lb_transfer_reality_check"):
                     lines.append(f"- **线上复现冷静评估**：{sa.get('lb_transfer_reality_check')}")

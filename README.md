@@ -49,7 +49,7 @@
    - **睡前下发限额免确认（`submit_lease.py` + `PreToolUse`/`PostToolUse` 完工扣减令牌）**：当你在聊天里明确下发额度（如 *“给你 2 次 commit 机会，成功 finish 才算 1 次”* 或 *“今晚给你 3 次提交额度，允许 commit 和 commit 成功后自动提交 scoring，不用我点确认”*）或手动运行 `submit_lease.py --grant --max-submits 3`，钩子全程**免点击放行**；**严格按「成功 finish（`COMPLETE`）才扣 1 次」结算**——如果 commit 失败报错，可直接修改代码再推，**不消耗 commit 或 scoring 次数**（`PostToolUse` 自动退还，或通过 `submit_lease.py --check-kaggle-status` 按 Kaggle 真实状态结算）；**默认到期时间严格对齐最近的北京时间早上 08:00（UTC 00:00，即 Kaggle 每日额度刷新点，如凌晨 2 点授权则自动 6 小时后到期）**，用满或一到早 8 点立刻自动锁回 `force_ask`，且同一句用户指令按 SHA-256 防重放，模型绝不能私自续期！
 2. **杜绝“谎报军情”与偷懒停机**：
    - `hooks/pre_tool_guard.py` 禁止 AGY 直接篡改已封存的 `locked/*` 以及机器账本 `registry/*.jsonl`、`state/loop_state.json`（`deny`）。
-   - `hooks/pre_invocation_sober_anchor.py`（`PreInvocation` 钩子）+ `evaluate.py` 机器冷静定级：专治 **“小涨一点就吹成突破 / 对线上 LB 盲目自信”**——每回合开头自动从机器账本注入真实胜率、保守下界 `ci_low` 与线上探针分差波动（`gap_std`）作为冷水锚点；`evaluate.py` 与中文审批单直接按幅度与置信下界给出冷静定级（`微弱边际信号` / `小幅边际改进`，彻底消灭“重大突破”话术），并在本地涨幅小于历史分差波动或探针不足 3 次时自动标红线上复现风险。
+   - `hooks/pre_invocation_sober_anchor.py`（`PreInvocation` 钩子）+ `evaluate.py` 确定性冷静定级：专治 **“小涨一点就吹成突破 / 对线上 LB 盲目自信”**，同时**绝不用死板百分比贬低后期小幅真提升**——按统计确定性（保守下界 `ci_low` 紧致度 + 赢折率）与所处阶段定性分级（认可后期/激烈赛程中高确定性小幅提优的累积价值，但严守证据边界、彻底禁止未验证就吹“突破”或预测具体线上 LB 分数）；每回合开头自动注入真实命中率与历史 CV-LB 分差波动（`gap_std`），并在本地涨幅小于历史分差波动或探针不足 3 次时客观提示单次线上不确定性。
    - `hooks/stop_graduation_gate.py` 在活跃赛题会话中，未通过毕业门槛（或诚实预算熔断）并经由 `render_report.py` 输出机器原表前，驳回 AGY 提前停机。
 3. **少造轮子 + 边缘效应精细模式 + 不劣化与微创手术门禁 + 防过拟合四段验证 + 10% 锁箱**：
    - 公开 notebook 去标题逐 cell 盲审分级（`TIER_A/B/C`），先 **0 改动精准复现** 强底座并缓存真实本地 OOF（优先利用公开权重零训练重构）；严禁对无 OOF 黑盒调参。
