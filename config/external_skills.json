@@ -33,14 +33,17 @@
       "aliases": ["kaggle-score-climb", "KExperienceSkill", "climb"],
       "purpose": "264 verified past Kaggle competitions, GM decision claims, FDR/Bonferroni OOF reporting, LB noise, and CSV submission guard.",
       "key_scripts": [
+        "scripts/recommend.py",
         "scripts/case_search.py",
         "scripts/case_card.py",
+        "scripts/technique_lookup.py",
         "scripts/gm_claim_search.py",
         "scripts/plan_builder.py",
         "scripts/plan_tracker.py",
         "scripts/oof_report.py",
         "scripts/lb_noise.py",
-        "scripts/submission_guard.py"
+        "scripts/submission_guard.py",
+        "scripts/agent_audit.py"
       ]
     },
     "download_accel": {

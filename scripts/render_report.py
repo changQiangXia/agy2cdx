@@ -185,6 +185,12 @@ def main() -> int:
         )
     if state.get("mono_loop_advisory"):
         lines.append(f"- **同质动作温和提醒**：{state.get('mono_loop_advisory')}")
+    climb_st = state.get("climb") or {}
+    if climb_st.get("consulted"):
+        st_list = "、".join(climb_st.get("stages_consulted") or [])
+        lines.append(f"- **历史经验库检索（`kaggle-score-climb`）**：✅ 已调用 `{climb_st.get('consult_count', 1)}` 次（覆盖阶段：{st_list or '-'}）")
+    else:
+        lines.append("- **历史经验库检索（`kaggle-score-climb`）**：⚠️ 本赛尚未调用经验库（建议用 `scripts/consult_climb.py` 检索 264 场战例与技法反例）")
     shelved_p = comp_dir / "state" / "shelved_branches.json"
     if shelved_p.exists():
         shelved_list = cio.load_json(shelved_p)

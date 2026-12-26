@@ -509,7 +509,9 @@ def main() -> int:
             shelved = cio.load_json(sh_p) if sh_p.exists() else []
             sh_hint = f"（暂缓分支池中还有 {len(shelved)} 个备选分支可考虑回溯）" if shelved else ""
             mono_loop_advisory = (
-                f"已连续 {streak} 轮都在微调「{action_tag}」且未出可靠提升，建议切换方向或回溯此前高潜力分支{sh_hint}。"
+                f"已连续 {streak} 轮都在微调「{action_tag}」且未出可靠提升，建议立即调用 "
+                f"`python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage pivot --query \"<当前瓶颈>\"` "
+                f"检索历史战例并切换方向或回溯此前高潜力分支{sh_hint}。"
             )
 
     # Sober Anti-Optimism Assessment (qualitative & certainty-based — NO rigid 0.1%/0.5% cutoffs!

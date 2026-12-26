@@ -15,14 +15,21 @@
 - **Anti-Tunnel-Choking Pacing Rule**: Batch public notebook/discussion ingestion smoothly (`10–15` items per batch, concurrency `<= 3`, brief `0.5s` pacing); avoid extreme `xargs -P 6+` / high-worker scraper storms on AutoDL's shared tunnel!
 
 ## 2. `kaggle-score-climb` (`changQiangXia/KExperienceSkill`) — 264-Case History & Stats
-- **Used in**: Phase 0 (structural analogies & improvement plan), Phase 2/3 (metric-specific ideas & LB noise calibration), Phase 4 (extra CSV guard).
-- **Recommended commands**:
-  - Structural competition search: `python scripts/case_search.py --deep ...` & `case_card.py`
-  - GM decision lookup: `python scripts/gm_claim_search.py --strict-units 2 ...`
-  - Estimate Public LB noise floor before overreacting to LB deltas: `python scripts/lb_noise.py ...`
+- **Used ACTIVELY in**: Phase 0 (mandatory initial routing), Phase 2/3 (technique counterexamples before trying new tricks, auto-injected into `brainstorm_codex.sh`), every `>= 2` consecutive no-gain / Pivot, and Phase 4 (`lb_noise.py` & `submission_guard.py`).
+- **Preferred 1-Command Bridge (Zero CLI Friction — USE THIS FIRST!)**:
+  ```bash
+  # Phase 0 initial routing (runs recommend.py + case_search.py --deep + gm_claim_search.py --strict-units 2)
+  python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage phase0 --task "<task>" --tags "<tags>"
+  # Stalled / Pivot / Technique counterexample lookup
+  python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage pivot --query "<error_symptom>" --technique "<idea>"
+  # Inspect specific top case card (+ champion links)
+  python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage case_deep_dive --case <slug>
+  ```
+- **Additional direct scripts** (in the resolved `kaggle-score-climb` dir):
+  - Estimate Public LB noise floor before overreacting to LB deltas: `python scripts/lb_noise.py --metric <m> --score <cv> --n-test <N> --public-frac <f> --delta <d>`
   - Complementary FDR OOF report: `python scripts/oof_report.py --oof ... --looks N`
   - Final CSV sanity double-check: `python scripts/submission_guard.py --submission <sub> --sample <sample> --strict`
-- **Token Budget Rule** (from `KExperienceSkill`): Never read entire `references/case-books/*.md` wholesale; query via `case_search.py` and read targeted slices only.
+- **Token Budget Rule** (from `KExperienceSkill`): Never read entire `references/case-books/*.md` wholesale; `consult_climb.py` automatically enforces structured progressive disclosure (`recommend.py` → `case_search.py --deep` → `gm_claim_search.py --strict-units 2` → targeted `technique_lookup.py` / `case_card.py`).
 
 ## 3. `kaggle-download-accelerator` (`changQiangXia/KAccelerator`) — Fast Resumable Downloads
 - **Used in**: Phase 0 (competition dataset pull), Phase 1/2 (pulling public kernel outputs, fold checkpoints, OOF files, HuggingFace weights).

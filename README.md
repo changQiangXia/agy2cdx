@@ -34,7 +34,7 @@
 | 角色 | 外部 Skill | 仓库 | 在流程中的作用 |
 | :--- | :--- | :--- | :--- |
 | 公开区情报 | `nvidia-kaggle-skill` | `NVIDIA/nvidia-kaggle` | 赛题信息、公开 kernels/discussions 抓取、配额检查与 Code 赛题提交 |
-| 历史经验库 | `kaggle-score-climb` | `changQiangXia/KExperienceSkill` | 264 场历史类比检索、GM 断言、LB 噪声估计、CSV 体检 |
+| 历史经验库 | `kaggle-score-climb` | `changQiangXia/KExperienceSkill` | 通过 `scripts/consult_climb.py` 一键主动联动：自动串联 `recommend.py`、264 场深案例、364 条 GM 断言与技法反例，自动注入等待期构思，并在未检索或连续 2 轮卡分时由 `PreInvocation` 钩子主动提醒查库 |
 | 高速下载 | `kaggle-download-accelerator` | `changQiangXia/KAccelerator` | 比赛数据、公开 kernel 权重/OOF（`fetch_kernel_output_version.py`）高速拉取 |
 | Kaggle 运维 | `agentic-kaggle-skill` | `changQiangXia/KSkills` | Classic CSV vs Code（Notebook 离线重跑）规范与打包 |
 | 混合算力 | `hybrid-compute-autodl-colab` | `changQiangXia/AgyColabAutodl` | AutoDL 保持无卡模式省钱，单卡零训练 OOF 重构与推理分流到 Colab Ultra（`L4`/`T4`）并自动释放 |

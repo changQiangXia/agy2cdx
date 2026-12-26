@@ -67,6 +67,11 @@ SCHEMA_FILE="${REPO_ROOT}/templates/brainstorm_schema.json"
 CONTEXT_BUNDLE="${TMP_DIR}/brainstorm_context.md"
 PROMPT_FILE="${COMP_DIR}/state/brainstorm_prompt_latest.md"
 
+# Auto-consult kaggle-score-climb if installed and not yet briefed (so Codex ALWAYS reasons over 264 verified cases!)
+if [[ ! -f "${COMP_DIR}/state/climb_brief_latest.md" && -f "${REPO_ROOT}/scripts/consult_climb.py" ]]; then
+  python3 "${REPO_ROOT}/scripts/consult_climb.py" --comp-dir "${COMP_DIR}" --stage brainstorm >/dev/null 2>&1 || true
+fi
+
 python3 - "${COMP_DIR}" "${RUNNING_JOB}" "${ERROR_ANALYSIS}" "${PUBLIC_NOTES}" "${CONTEXT_BUNDLE}" <<'PY'
 import json
 import pathlib
@@ -97,6 +102,7 @@ add_text("DATA INVENTORY (CHECK UNUSED AUXILIARY ASSETS)", comp_dir / "state" / 
 add_text("QUALITATIVE ONLINE PROBE RULER", comp_dir / "state" / "lb_ruler.json", 4000)
 add_text("SHELVED BRANCHES POOL", comp_dir / "state" / "shelved_branches.json", 4000)
 add_text("NEGATIVE PITFALL BLACKLIST (NEVER REPEAT)", comp_dir / "registry" / "lessons_negative.md", 4000)
+add_text("KAGGLE-SCORE-CLIMB EXPERIENCE BRIEF (264 CASES + 364 GM CLAIMS)", comp_dir / "state" / "climb_brief_latest.md", 6000)
 add_text("CURRENT IDEA BACKLOG", comp_dir / "registry" / "idea_backlog.md", 5000)
 
 # Compact tail of last 12 experiments

@@ -20,7 +20,8 @@ When `consecutive_no_gain >= max_consecutive_no_gain` (default 5), DO NOT keep b
 2. **Diversity Gap Hunt (Zero-Training First)**:
    - Re-scan `nvidia-kaggle-skill` (`kernel_query.py` + `discussion_query.py`) specifically for **orthogonal model families** not yet in `backbones/` (e.g., if anchor is GBDT, hunt clean Neural/TabNet/Linear/Pretrained-Transformer `TIER_A` kernels).
    - Run `audit_codex.sh --mode notebook_blind_audit` on new candidates.
-   - Re-query `kaggle-score-climb` (`case_search.py --deep`) for metric-specific endgame tricks from similar competitions.
+   - Re-query `kaggle-score-climb` via our 1-command bridge with your concrete error-analysis symptoms:
+     `python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage pivot --query "<top_error_symptom_or_metric>" --technique "<candidate_trick>"` (inspects 264 cases, `strict >= 2` GM claims, and technique counterexamples before wasting GPU/Codex cycles).
 3. **Optional Targeted Lightweight Supplement (Max 1 Run, ≤ 2h)**:
    - ONLY if:
      - Error Analysis + correlation check prove a genuine model/feature diversity gap, AND

@@ -2660,6 +2660,97 @@ def test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root: pathl
     print("  -> PASS")
 
 
+def test_active_climb_consultation_and_nudges(tmp_root: pathlib.Path) -> None:
+    print("[TEST 26] Active kaggle-score-climb Bridge (consult_climb.py, PreInvocation Nudges & Brainstorm Injection)...")
+    comp_dir = tmp_root / "climb_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "climb-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    # Create a lightweight mock kaggle-score-climb repo matching real KExperienceSkill CLI flags
+    fake_climb = tmp_root / "kaggle-score-climb"
+    (fake_climb / "scripts").mkdir(parents=True, exist_ok=True)
+    (fake_climb / "SKILL.md").write_text("# mock climb\n", encoding="utf-8")
+    (fake_climb / "scripts" / "recommend.py").write_text(
+        "import json, sys\nprint(json.dumps({'top_cases': ['demo-case-1'], 'args': sys.argv[1:]}))\n", encoding="utf-8"
+    )
+    (fake_climb / "scripts" / "case_search.py").write_text(
+        "import json, sys\nprint(json.dumps({'cases': [{'slug': 'demo-case-1', 'lesson': 'nested clip'}], 'args': sys.argv[1:]}))\n", encoding="utf-8"
+    )
+    (fake_climb / "scripts" / "gm_claim_search.py").write_text(
+        "import json, sys\nprint(json.dumps({'claims': [{'claim_id': 'GM-042', 'text': 'verify OOF tail'}], 'args': sys.argv[1:]}))\n", encoding="utf-8"
+    )
+    (fake_climb / "scripts" / "technique_lookup.py").write_text(
+        "import sys\nprint('Technique isotonic: works on calibrated prob, counterexample: small fold N')\n", encoding="utf-8"
+    )
+
+    sober_hook = [sys.executable, str(HOOKS_DIR / "pre_invocation_sober_anchor.py")]
+
+    # 1. Before consulting climb -> PreInvocation MUST actively nudge AGY to run consult_climb.py!
+    r_nudge0 = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 0, "conversationId": "c-climb",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    assert r_nudge0.returncode == 0
+    msg0 = json.loads(r_nudge0.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "经验库未调用提醒" in msg0 and "consult_climb.py" in msg0
+
+    # 2. Run consult_climb.py --stage phase0 --technique isotonic
+    r_cc = run([
+        sys.executable, str(SCRIPTS_DIR / "consult_climb.py"),
+        "--comp-dir", str(comp_dir), "--climb-dir", str(fake_climb),
+        "--stage", "phase0", "--query", "tail", "--technique", "isotonic",
+    ])
+    assert r_cc.returncode == 0, f"consult_climb.py failed: {r_cc.stdout}\n{r_cc.stderr}"
+    brief_json = json.loads((comp_dir / "state" / "climb_brief_latest.json").read_text(encoding="utf-8"))
+    assert brief_json["found"] is True and brief_json["recommend"]["ok"] is True
+    assert brief_json["case_search"]["ok"] is True and brief_json["gm_claims"]["ok"] is True
+    assert brief_json["technique_lookup"]["ok"] is True
+    brief_md = (comp_dir / "state" / "climb_brief_latest.md").read_text(encoding="utf-8")
+    assert "GM-042" in brief_md and "isotonic" in brief_md
+
+    # PreInvocation should NO LONGER show the Phase-0 un-consulted warning
+    r_after = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 0, "conversationId": "c-climb",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    msg_after = json.loads(r_after.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "经验库未调用提醒" not in msg_after
+
+    # brainstorm_codex.sh --dry-run MUST auto-inject climb_brief_latest.md into Codex prompt!
+    r_bs = run([
+        "bash", str(SCRIPTS_DIR / "brainstorm_codex.sh"),
+        "--comp-dir", str(comp_dir), "--running-job", "GPU fold training",
+        "--out", str(comp_dir / "state" / "bs_climb.json"), "--dry-run",
+    ])
+    assert r_bs.returncode == 0, r_bs.stderr
+    bs_prompt = (comp_dir / "state" / "brainstorm_prompt_latest.md").read_text(encoding="utf-8")
+    assert "KAGGLE-SCORE-CLIMB EXPERIENCE BRIEF" in bs_prompt and "GM-042" in bs_prompt
+
+    # render_report.py MUST show climb consultation status
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0 and "已调用 `1` 次（覆盖阶段：phase0）" in r_rep.stdout
+
+    # 3. When stalled (consecutive_no_gain >= 2 and >= 2 runs since last climb consult) -> PreInvocation MUST nudge pivot re-query!
+    st_p = comp_dir / "state" / "loop_state.json"
+    st = json.loads(st_p.read_text(encoding="utf-8"))
+    st["experiments_run"] = 3
+    st["consecutive_no_gain"] = 2
+    st_p.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+    r_piv = run(sober_hook, stdin_text=json.dumps({
+        "invocationNum": 0, "conversationId": "c-climb",
+        "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
+    }))
+    msg_piv = json.loads(r_piv.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "卡分查库提醒" in msg_piv and "--stage pivot" in msg_piv
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -2698,8 +2789,9 @@ def main() -> int:
         test_tunnel_protection_and_safe_download(tmp_root)
         test_parallel_wait_time_brainstorm_codex(tmp_root)
         test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root)
+        test_active_climb_consultation_and_nudges(tmp_root)
 
-    print("\nALL 25 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 26 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

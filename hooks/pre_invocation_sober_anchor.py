@@ -185,12 +185,29 @@ def main() -> int:
         except Exception:
             pass
 
+    # Active reminder if kaggle-score-climb (264-case experience DB + 364 GM claims) hasn't been consulted yet or stalled!
+    climb_info = state.get("climb") or {}
+    climb_consulted = bool(climb_info.get("consulted")) or (comp_dir / "state" / "climb_brief_latest.json").exists()
+    climb_last_exp = int(climb_info.get("last_experiments_run", -1))
+    exp_run_now = int(state.get("experiments_run", 0))
+    climb_nudge = ""
+    if not climb_consulted:
+        climb_nudge = (
+            f"\n- 经验库未调用提醒：本赛尚未检索 `kaggle-score-climb`（264 场战例 + 364 条 GM 断言 + 技法反例）！"
+            f"请优先执行 `python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage phase0` 获取结构类比与高复现技法，切勿凭感觉闭门造车。"
+        )
+    elif cons_no_gain >= 2 and (exp_run_now - climb_last_exp) >= 2:
+        climb_nudge = (
+            f"\n- 卡分查库提醒：已连续 {cons_no_gain} 轮无提升，请立刻带着当前瓶颈/错例关键词重查 `kaggle-score-climb`："
+            f"`python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage pivot --query \"<当前痛点关键词>\"`，从 264 场历史战例与技法反例里找破局点！"
+        )
+
     anchor_msg = (
         "[AGY2CDX 冷静校准 — 事实锚定，严守证据边界]\n"
         f"- 机器真实战绩：非基线实验 {n_total} 轮（采纳 {n_accepted} / 拒绝 {n_rejected}，真实命中率 {hit_rate_str}），"
         f"连续无提升 {cons_no_gain} 轮，状态：{lockbox_str}。\n"
         f"- 最新确定性定级：{gain_tier}{ci_str}。\n"
-        f"- 线上 LB 现实：{lb_note}。\n"
+        f"- 线上 LB 现实：{lb_note}。{climb_nudge}\n"
         "- 平衡铁律：按比赛激烈度与当前阶段客观看待涨幅价值（后期边缘效应强，高确定性小幅稳健提优同样珍贵）；"
         "但严守证据边界——绝不把宽区间/未验证的涨分吹成“突破/稳涨”，严禁预测具体线上 LB 分数或担保单次必涨；"
         "先报不确定性、失败项与最差折，再报机器原数；线上掉分先查过拟合/泄漏/推理差异，不许直接甩锅给 LB 噪声。"
