@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -73,7 +74,9 @@ def load_lease(comp_dir: pathlib.Path) -> Dict[str, Any]:
 def save_lease(comp_dir: pathlib.Path, data: Dict[str, Any]) -> pathlib.Path:
     p = comp_dir / "state" / "submit_lease.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = p.parent / f".{p.name}.tmp.{os.getpid()}"
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
     return p
 
 

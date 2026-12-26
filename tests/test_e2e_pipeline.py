@@ -2751,6 +2751,317 @@ def test_active_climb_consultation_and_nudges(tmp_root: pathlib.Path) -> None:
     print("  -> PASS")
 
 
+def test_simplicity_win_ast_dedup_residual_diag_and_sha_binding(tmp_root: pathlib.Path) -> None:
+    print("[TEST 27] Autoresearch Upgrades: Simplicity Win, AST Dedup, Residual Diagnostics & source_sha256 Binding...")
+    comp_dir = tmp_root / "autoresearch_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "autoresearch-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(2027)
+    n = 6000  # enables 10% Lockbox!
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i])])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(200):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n)
+    # Deliberate systematic overprediction (+0.5) on anchor to verify residual_diagnostics!
+    anchor_oof = y_true + 0.5 + noise
+    anchor_test = rng.normal(10.5, 2.2, size=200)
+    p_idx = np.arange(60, dtype=np.int64)
+
+    # 1. Anchor registered with --script-path -> records AST hash, source_sha256 & residual_diagnostics
+    e0 = comp_dir / "experiments" / "exp_000_anchor"
+    e0.mkdir(parents=True, exist_ok=True)
+    s0 = e0 / "run.py"
+    s0.write_text('"""Anchor script"""\ndef run(x):\n    # comment 1\n    return x + 0.5\n', encoding="utf-8")
+    np.save(e0 / "oof_pred.npy", anchor_oof)
+    np.save(e0 / "test_pred.npy", anchor_test)
+    r0 = run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--test", str(e0 / "test_pred.npy"),
+        "--script-path", str(s0), "--is-anchor",
+    ])
+    assert r0.returncode == 0, r0.stdout + r0.stderr
+    ev0 = json.loads((e0 / "eval_report.json").read_text(encoding="utf-8"))
+    assert ev0["residual_diagnostics"]["bias_direction"] == "系统性高估（预测均值偏高）", ev0["residual_diagnostics"]
+    assert ev0["source_sha256"] and ev0["structural_ast_hash"]
+
+    # 2. Verify dispatch_codex.sh --dry-run injects Residual Diagnostics + Rule #12 (> run.log 2>&1)
+    spec_p = comp_dir / "tasks" / "spec_diag.md"
+    spec_p.write_text("# Debias spec\n", encoding="utf-8")
+    r_disp = run([
+        "bash", str(SCRIPTS_DIR / "dispatch_codex.sh"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_debias",
+        "--task-spec", str(spec_p), "--dry-run",
+    ])
+    assert r_disp.returncode == 0, r_disp.stderr
+    ptxt = pathlib.Path(json.loads(r_disp.stdout)["prompt_file"]).read_text(encoding="utf-8")
+    assert "Residual Diagnostics" in ptxt and "系统性高估" in ptxt and "run.log 2>&1" in ptxt
+
+    # 3. AST structural dedup (--check-ast-only): comment/docstring rewrite -> exit 2 (duplicate); new logic -> exit 0!
+    dup_script = tmp_root / "dup_anchor_comments.py"
+    dup_script.write_text('"""Totally rewritten docstring!"""\n\ndef run(x):\n    # different comment & spacing\n    return x + 0.5\n', encoding="utf-8")
+    r_dup = run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--check-ast-only", "--script-path", str(dup_script),
+    ])
+    assert r_dup.returncode == 2, f"Expected AST duplicate exit 2: rc={r_dup.returncode} out={r_dup.stdout}"
+    dup_out = json.loads(r_dup.stdout)
+    assert dup_out["is_duplicate"] is True and dup_out["duplicate_of_exp_id"] == "exp_000_anchor"
+
+    diff_script = tmp_root / "new_logic.py"
+    diff_script.write_text("def run(x):\n    return x * 0.99\n", encoding="utf-8")
+    r_new = run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--check-ast-only", "--script-path", str(diff_script),
+    ])
+    assert r_new.returncode == 0 and json.loads(r_new.stdout)["is_duplicate"] is False
+
+    # 4. Real improved step (removes +0.5 bias -> ~1.5% gain? Wait: keep <2% so no suspicious jump!)
+    # Anchor RMSE ~ sqrt(1.0 + 0.25) = 1.118; reducing bias from 0.50 -> 0.45 drops RMSE by ~1.9% (<2%!)
+    imp_oof = y_true + 0.45 + noise
+    imp_test = rng.normal(10.45, 2.2, size=200)
+    e1 = comp_dir / "experiments" / "exp_001_imp"
+    e1.mkdir(parents=True, exist_ok=True)
+    s1 = e1 / "run.py"
+    s1.write_text("def run(x):\n    return x + 0.45\n", encoding="utf-8")
+    np.save(e1 / "oof_pred.npy", imp_oof)
+    np.save(e1 / "test_pred.npy", imp_test)
+    np.save(e1 / "parity_val_indices.npy", p_idx)
+    np.save(e1 / "parity_val_pred.npy", imp_oof[p_idx])
+    r1 = run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_001_imp",
+        "--oof", str(e1 / "oof_pred.npy"), "--test", str(e1 / "test_pred.npy"),
+        "--parity-pred", str(e1 / "parity_val_pred.npy"), "--parity-idx", str(e1 / "parity_val_indices.npy"),
+        "--script-path", str(s1), "--action-tag", "calibration", "--hypothesis", "Mild nested debias",
+    ])
+    assert r1.returncode == 0 and json.loads(r1.stdout)["final_verdict"] == "VERIFIED_BEST", r1.stdout
+
+    # 5a. Degraded simplification MUST be rejected (SIMPLIFY_DEGRADED)
+    bad_simp_oof = y_true + 0.48 + noise
+    e2 = comp_dir / "experiments" / "exp_002_simp_bad"
+    e2.mkdir(parents=True, exist_ok=True)
+    np.save(e2 / "oof_pred.npy", bad_simp_oof)
+    np.save(e2 / "test_pred.npy", imp_test)
+    np.save(e2 / "parity_val_indices.npy", p_idx)
+    np.save(e2 / "parity_val_pred.npy", bad_simp_oof[p_idx])
+    r2 = run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_002_simp_bad",
+        "--oof", str(e2 / "oof_pred.npy"), "--test", str(e2 / "test_pred.npy"),
+        "--parity-pred", str(e2 / "parity_val_pred.npy"), "--parity-idx", str(e2 / "parity_val_indices.npy"),
+        "--action-tag", "simplify", "--hypothesis", "Over-aggressive deletion", "--simplification-mode",
+    ])
+    assert r2.returncode == 0
+    ev2 = json.loads((e2 / "eval_report.json").read_text(encoding="utf-8"))
+    assert ev2["verdict"] == "REJECT" and any("SIMPLIFY_DEGRADED" in x for x in ev2["reject_reasons"]), ev2
+
+    # 5b. Karpathy Simplicity Win: equal/non-inferior score after simplifying code -> VERIFIED_SIMPLIFY & updates best!
+    e3 = comp_dir / "experiments" / "exp_003_simp_win"
+    e3.mkdir(parents=True, exist_ok=True)
+    s3 = e3 / "run.py"
+    s3.write_text("def run_simple(x):\n    return x + 0.45\n", encoding="utf-8")
+    np.save(e3 / "oof_pred.npy", imp_oof.copy())
+    np.save(e3 / "test_pred.npy", imp_test.copy())
+    np.save(e3 / "parity_val_indices.npy", p_idx)
+    np.save(e3 / "parity_val_pred.npy", imp_oof[p_idx])
+    r3 = run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_simp_win",
+        "--oof", str(e3 / "oof_pred.npy"), "--test", str(e3 / "test_pred.npy"),
+        "--parity-pred", str(e3 / "parity_val_pred.npy"), "--parity-idx", str(e3 / "parity_val_indices.npy"),
+        "--script-path", str(s3), "--action-tag", "simplify",
+        "--hypothesis", "Remove redundant step with identical CV", "--simplification-mode",
+    ])
+    assert r3.returncode == 0, r3.stdout + r3.stderr
+    g3 = json.loads(r3.stdout)
+    assert g3["final_verdict"] == "VERIFIED_SIMPLIFY", g3
+    st = json.loads((comp_dir / "state" / "loop_state.json").read_text(encoding="utf-8"))
+    assert st["best_exp_id"] == "exp_003_simp_win"
+
+    # 6. VERIFIED_SIMPLIFY MUST graduate cleanly (checks net significant gain vs anchor + 10% Lockbox!)
+    (e3 / "final_audit.json").write_text(json.dumps({
+        "exp_id": "exp_003_simp_win", "audit_mode": "final_graduation", "verdict": "AUDIT_PASS",
+        "high_severity_count": 0, "medium_severity_count": 0, "findings": [],
+        "falsification_tests_proposed_or_run": ["ok"], "summary": "simpler and clean",
+    }), encoding="utf-8")
+    r_grad = run([
+        sys.executable, str(SCRIPTS_DIR / "check_graduation.py"),
+        "--comp-dir", str(comp_dir), "--single-step", "--open-lockbox",
+    ])
+    assert r_grad.returncode == 0, f"VERIFIED_SIMPLIFY should graduate cleanly: {r_grad.stdout}\n{r_grad.stderr}"
+    assert json.loads(r_grad.stdout)["graduation_status"] == "GRADUATION_PASS"
+
+    r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
+    assert r_rep.returncode == 0
+    assert "化繁为简胜出" in r_rep.stdout and "残差偏差诊断" in r_rep.stdout
+
+    # 7. source_sha256 binding in fixed_seed_ab.py: unmodified script passes; modified script fails SOURCE_SHA256_MISMATCH!
+    r_ab_ok = run([
+        sys.executable, str(SCRIPTS_DIR / "fixed_seed_ab.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_simp_win", "--seed", "42",
+        "--a-oof", str(e0 / "oof_pred.npy"), "--a-test", str(e0 / "test_pred.npy"),
+        "--b-oof", str(e3 / "oof_pred.npy"), "--b-test", str(e3 / "test_pred.npy"),
+        "--script-b", str(s3),
+    ])
+    assert r_ab_ok.returncode == 0 and json.loads(r_ab_ok.stdout)["source_binding"]["ok"] is True
+
+    # Tamper 1 line in s3 after evaluation -> MUST fail with SOURCE_SHA256_MISMATCH!
+    s3.write_text("def run_simple(x):\n    return x + 0.44  # sneaky post-eval tweak\n", encoding="utf-8")
+    r_ab_bad = run([
+        sys.executable, str(SCRIPTS_DIR / "fixed_seed_ab.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_003_simp_win", "--seed", "42",
+        "--a-oof", str(e0 / "oof_pred.npy"), "--a-test", str(e0 / "test_pred.npy"),
+        "--b-oof", str(e3 / "oof_pred.npy"), "--b-test", str(e3 / "test_pred.npy"),
+        "--script-b", str(s3),
+    ])
+    assert r_ab_bad.returncode != 0
+    ab_bad = json.loads(r_ab_bad.stdout)
+    assert any("SOURCE_SHA256_MISMATCH" in f for f in ab_bad["failures"]), ab_bad
+    print("  -> PASS")
+
+
+def test_parallel_cpu_arena_incubator(tmp_root: pathlib.Path) -> None:
+    print("[TEST 28] Lightweight Async CPU Multi-Worker Incubator (Worker Clamp, Shared Best Wave & Atomic Lock)...")
+    comp_dir = tmp_root / "par_cpu_comp"
+    assert run([
+        "bash", str(SCRIPTS_DIR / "init_competition.sh"),
+        "--slug", "par-cpu-comp",
+        "--comp-dir", str(comp_dir),
+        "--mode", "classic_csv",
+        "--metric", "rmse",
+        "--higher-is-better", "false",
+    ]).returncode == 0
+
+    rng = np.random.default_rng(3028)
+    n = 1500
+    y_true = rng.normal(10.0, 2.0, size=n)
+    folds = np.arange(n) % 5
+    with (comp_dir / "locked" / "folds.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target", "fold"])
+        for i in range(n):
+            w.writerow([i, f"{y_true[i]:.6f}", int(folds[i])])
+    with (comp_dir / "data" / "sample_submission.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "target"])
+        for i in range(200):
+            w.writerow([i, 0.0])
+    assert run([sys.executable, str(SCRIPTS_DIR / "lockbox_split.py"), "--comp-dir", str(comp_dir)]).returncode == 0
+    assert run([sys.executable, str(SCRIPTS_DIR / "seal_locked.py"), "--comp-dir", str(comp_dir), "--seal"]).returncode == 0
+
+    noise = rng.normal(0.0, 1.0, size=n)
+    anchor_oof = y_true + noise
+    anchor_test = rng.normal(10.0, 2.0, size=200)
+    np.save(comp_dir / "backbones" / "y_true.npy", y_true)
+    np.save(comp_dir / "backbones" / "noise.npy", noise)
+    np.save(comp_dir / "backbones" / "test_base.npy", anchor_test)
+
+    e0 = comp_dir / "experiments" / "exp_000_anchor"
+    e0.mkdir(parents=True, exist_ok=True)
+    np.save(e0 / "oof_pred.npy", anchor_oof)
+    np.save(e0 / "test_pred.npy", anchor_test)
+    assert run([
+        sys.executable, str(SCRIPTS_DIR / "gate_exp.py"),
+        "--comp-dir", str(comp_dir), "--exp-id", "exp_000_anchor",
+        "--oof", str(e0 / "oof_pred.npy"), "--test", str(e0 / "test_pred.npy"), "--is-anchor",
+    ]).returncode == 0
+
+    spec_dir = comp_dir / "tasks" / "cpu_wave"
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    s1 = spec_dir / "01_refine.md"
+    s2 = spec_dir / "02_reframe.md"
+    s3 = spec_dir / "03_simplify.md"
+    s1.write_text("0.985|0.02\n", encoding="utf-8")   # fast winner (<2% gain) -> updates best!
+    s2.write_text("1.020|0.40\n", encoding="utf-8")   # slower loser -> rejected
+    s3.write_text("0.985|0.02\n", encoding="utf-8")   # wave-2 simplification launching AFTER s1 updates best!
+
+    # 1. Dry-run clamps --workers 8 -> 3
+    r_dry = run([
+        sys.executable, str(SCRIPTS_DIR / "parallel_cpu_arena.py"),
+        "--comp-dir", str(comp_dir), "--spec-dir", str(spec_dir),
+        "--workers", "8", "--dry-run",
+    ])
+    assert r_dry.returncode == 0, r_dry.stderr
+    dry = json.loads(r_dry.stdout)
+    assert dry["clamped"] is True and dry["effective_workers"] == 3 and dry["cpu_only_enforced"] is True
+
+    # 2. Live 2-worker parallel CPU wave with --gate-after and shared-incumbent propagation!
+    worker_py = tmp_root / "cpu_worker_sim.py"
+    worker_py.write_text(
+        "import os, pathlib, sys, time\n"
+        "import numpy as np\n"
+        "assert os.environ.get('CUDA_VISIBLE_DEVICES') == '', f'Expected CPU-only isolation, got {os.environ.get(\"CUDA_VISIBLE_DEVICES\")}'\n"
+        "comp_dir = pathlib.Path(sys.argv[1])\n"
+        "exp_dir = pathlib.Path(sys.argv[2])\n"
+        "spec_p = pathlib.Path(sys.argv[3])\n"
+        "exp_id = sys.argv[4]\n"
+        "scale_s, delay_s = spec_p.read_text(encoding='utf-8').strip().split('|')\n"
+        "time.sleep(float(delay_s))\n"
+        "y = np.load(comp_dir / 'backbones' / 'y_true.npy')\n"
+        "noise = np.load(comp_dir / 'backbones' / 'noise.npy')\n"
+        "test_b = np.load(comp_dir / 'backbones' / 'test_base.npy')\n"
+        "oof = y + float(scale_s) * noise\n"
+        "p_idx = np.arange(50, dtype=np.int64)\n"
+        "np.save(exp_dir / 'oof_pred.npy', oof)\n"
+        "np.save(exp_dir / 'test_pred.npy', test_b)\n"
+        "np.save(exp_dir / 'parity_val_indices.npy', p_idx)\n"
+        "np.save(exp_dir / 'parity_val_pred.npy', oof[p_idx])\n"
+        "(exp_dir / 'run.py').write_text(f'EXP_ID = {exp_id!r}\\nSCALE = {float(scale_s)}\\n', encoding='utf-8')\n"
+        "print(f'worker done {exp_id}')\n",
+        encoding="utf-8",
+    )
+
+    tpl = f"{sys.executable} {worker_py} " + '"{comp_dir}" "{exp_dir}" "{spec}" "{exp_id}"'
+    r_live = run([
+        sys.executable, str(SCRIPTS_DIR / "parallel_cpu_arena.py"),
+        "--comp-dir", str(comp_dir),
+        "--specs", f"{s1},{s2},{s3}",
+        "--exp-ids", "exp_cpu_01,exp_cpu_02,exp_cpu_03",
+        "--action-tags", "postprocess,calibration,simplify",
+        "--exploration-angles", "refine,reframe,simplify",
+        "--workers", "2",
+        "--worker-cmd-template", tpl,
+        "--gate-after",
+        "--simplification-for-simplify-angle",
+    ])
+    assert r_live.returncode == 0, f"parallel_cpu_arena failed: {r_live.stdout}\n{r_live.stderr}"
+    rep = json.loads(r_live.stdout)
+    assert rep["n_completed"] == 3 and rep["n_succeeded"] == 3 and rep["effective_workers"] == 2
+
+    by_id = {r["exp_id"]: r for r in rep["results"]}
+    assert by_id["exp_cpu_01"]["gate"]["verdict"] == "VERIFIED_BEST", by_id["exp_cpu_01"]
+    assert by_id["exp_cpu_02"]["gate"]["verdict"] == "REJECT", by_id["exp_cpu_02"]
+    # Wave-2 task exp_cpu_03 launched AFTER fast winner exp_cpu_01 gated -> MUST inherit parent_exp == exp_cpu_01!
+    assert by_id["exp_cpu_03"]["parent_exp"] == "exp_cpu_01", f"Expected shared-incumbent propagation: {by_id['exp_cpu_03']}"
+    assert by_id["exp_cpu_03"]["gate"]["verdict"] == "VERIFIED_SIMPLIFY", by_id["exp_cpu_03"]
+    assert rep["final_best_exp_id"] == "exp_cpu_03"
+
+    # Verify experiments.jsonl has zero corruption and exact 4 records (anchor + 3 workers)
+    ledger_lines = [json.loads(ln) for ln in (comp_dir / "registry" / "experiments.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(ledger_lines) == 4
+    print("  -> PASS")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agy2cdx_e2e_") as td:
         tmp_root = pathlib.Path(td)
@@ -2790,8 +3101,10 @@ def main() -> int:
         test_parallel_wait_time_brainstorm_codex(tmp_root)
         test_sober_anti_optimism_calibration_and_pre_invocation_hook(tmp_root)
         test_active_climb_consultation_and_nudges(tmp_root)
+        test_simplicity_win_ast_dedup_residual_diag_and_sha_binding(tmp_root)
+        test_parallel_cpu_arena_incubator(tmp_root)
 
-    print("\nALL 26 E2E VERIFICATION SUITES PASSED!")
+    print("\nALL 28 E2E VERIFICATION SUITES PASSED!")
     return 0
 
 

@@ -83,7 +83,8 @@ def promote_audited(comp_dir: pathlib.Path, exp_id: str, audit_json_path: pathli
         print(f"ERROR: Cannot promote exp_id={exp_id} with verdict={eval_rep.get('verdict')}", file=sys.stderr)
         return 1
 
-    eval_rep["verdict"] = "VERIFIED_BEST"
+    promoted_verdict = "VERIFIED_SIMPLIFY" if eval_rep.get("simplification_mode") else "VERIFIED_BEST"
+    eval_rep["verdict"] = promoted_verdict
     eval_rep["audit_verdict"] = "AUDIT_PASS"
     eval_rep["audit_json"] = str(audit_json_path.resolve())
     cio.save_json(eval_path, eval_rep)
@@ -104,10 +105,10 @@ def promote_audited(comp_dir: pathlib.Path, exp_id: str, audit_json_path: pathli
         "overall_cv": eval_rep["overall_cv"],
         "delta_vs_best": eval_rep.get("delta_vs_best"),
         "delta_vs_anchor": eval_rep.get("delta_vs_anchor"),
-        "verdict": "VERIFIED_BEST",
+        "verdict": promoted_verdict,
         "audit_json": str(audit_json_path.resolve()),
     })
-    print(json.dumps({"exp_id": exp_id, "promoted": True, "verdict": "VERIFIED_BEST", "best_cv": eval_rep["overall_cv"]}, indent=2))
+    print(json.dumps({"exp_id": exp_id, "promoted": True, "verdict": promoted_verdict, "best_cv": eval_rep["overall_cv"]}, indent=2))
     return 0
 
 
@@ -124,6 +125,8 @@ def main() -> int:
     parser.add_argument("--touched-pipeline", action="store_true")
     parser.add_argument("--surgical-mode", action="store_true", help="Enforce Minimally Invasive Surgery gates (mod_rate <= 5%%, precision >= 70%%, test/oof mod ratio consistent)")
     parser.add_argument("--delicate-regime", action="store_true", help="Enable High-Anchor Delicate Regime: accept verified micro-gains (>=1e-7) with strict 80%% fold agreement, 0.5%% suspicious-jump audit trigger, and qualitative scope guard")
+    parser.add_argument("--simplification-mode", action="store_true", help="Karpathy Simplicity-Win non-inferiority mode: accept equal/non-inferior score when removing complexity/steps/params with zero fold or slice degradation")
+    parser.add_argument("--script-path", default="", help="Optional experiment Python script path for source_sha256 binding and AST structural hash dedup")
     parser.add_argument("--promote-audited", action="store_true")
     parser.add_argument("--audit-json", default="")
     args = parser.parse_args()
@@ -188,6 +191,24 @@ def main() -> int:
     fold_std = float(np.std(list(fold_scores.values())))
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
+    # Diagnostic-only residual bias summary (local-autoresearch bike pattern — NEVER changes selection metric!)
+    res_diag = cio.residual_diagnostics(y_s, p_s)
+
+    # Optional source_sha256 integrity binding + docstring-invariant AST structural fingerprinting
+    source_script_path_str = None
+    source_sha256 = None
+    structural_ast_hash = None
+    duplicate_ast_of_exp_id = None
+    if args.script_path:
+        sp = pathlib.Path(args.script_path).resolve()
+        if sp.exists():
+            source_script_path_str = str(sp)
+            source_sha256 = cio.sha256_file(sp)
+            structural_ast_hash = cio.structural_hash_file(sp)
+            if structural_ast_hash:
+                duplicate_ast_of_exp_id = cio.find_duplicate_ast_hash(comp_dir, structural_ast_hash, exclude_exp_id=args.exp_id)
+                cio.record_ast_hash(comp_dir, structural_ast_hash, args.exp_id)
+
     # Anchor baseline registration
     if args.is_anchor:
         anchor_domain = cio.domain_slice_metrics_and_check(
@@ -211,6 +232,10 @@ def main() -> int:
             "fold_scores": fold_scores,
             "fold_std": fold_std,
             "domain_slices": anchor_domain,
+            "residual_diagnostics": res_diag,
+            "source_script_path": source_script_path_str,
+            "source_sha256": source_sha256,
+            "structural_ast_hash": structural_ast_hash,
             "oof_path": str(oof_path),
             "oof_sha256": cio.sha256_file(oof_path),
             "verdict": "ANCHOR_BASELINE",
@@ -339,11 +364,18 @@ def main() -> int:
     worst_fold_delta = min(fold_deltas.values()) if fold_deltas else 0.0
     max_wf_rel = float(dr_cfg.get("max_worst_fold_rel_drop", 0.0005)) if delicate_active else float(nd_cfg.get("max_worst_fold_rel_drop", 0.002))
     max_wf_ratio = float(nd_cfg.get("max_worst_fold_to_gain_ratio", 0.50))
+    non_inf_tol = max(1e-6, 0.0002 * max(abs(best_cv), 1e-6))
     allowed_fold_drop = min(max_wf_rel * max(abs(best_cv), 1e-6), max_wf_ratio * max(delta_vs_best, 0.0)) if delta_vs_best > 0 else 0.0
 
     nd_failures: List[str] = []
-    if bool(nd_cfg.get("enforce_worst_fold_guard", True)) and delta_vs_best > 0:
-        if worst_fold_delta < -allowed_fold_drop - 1e-12:
+    if bool(nd_cfg.get("enforce_worst_fold_guard", True)):
+        if args.simplification_mode:
+            simp_wf_tol = max(2.5 * non_inf_tol, max_wf_rel * max(abs(best_cv), 1e-6))
+            if worst_fold_delta < -simp_wf_tol - 1e-12:
+                nd_failures.append(
+                    f"WORST_FOLD_DEGRADATION: worst_fold_delta={worst_fold_delta:.6g} < -simp_wf_tol ({-simp_wf_tol:.6g})"
+                )
+        elif delta_vs_best > 0 and worst_fold_delta < -allowed_fold_drop - 1e-12:
             nd_failures.append(
                 f"WORST_FOLD_DEGRADATION: worst_fold_delta={worst_fold_delta:.6g} < -allowed_drop ({-allowed_fold_drop:.6g})"
             )
@@ -378,7 +410,7 @@ def main() -> int:
         nd_failures.append(f"DOMAIN_SLICE_DEGRADATION: 业务切片明显掉分 {bad_keys}")
 
     max_p_deg = float(nd_cfg.get("max_bootstrap_p_degrade", 0.025))
-    if delta_vs_best > 0 and float(bootstrap.get("p_non_improve", 1.0)) > max_p_deg:
+    if not args.simplification_mode and delta_vs_best > 0 and float(bootstrap.get("p_non_improve", 1.0)) > max_p_deg:
         nd_failures.append(
             f"DOWNSIDE_RISK_TOO_HIGH: bootstrap p_non_improve={bootstrap['p_non_improve']:.4f} > {max_p_deg}"
         )
@@ -450,7 +482,7 @@ def main() -> int:
     hist_pos_gains = [
         float(r["delta_vs_best"])
         for r in ledger
-        if r.get("verdict") in ("VERIFIED_BEST", "VERIFIED_KEEP") and (r.get("delta_vs_best") or 0) > 0
+        if r.get("verdict") in ("VERIFIED_BEST", "VERIFIED_KEEP", "VERIFIED_SIMPLIFY") and (r.get("delta_vs_best") or 0) > 0
     ]
     suspicious_reasons: List[str] = []
     if delta_vs_best > 0 and rel_gain >= rel_thr:
@@ -465,12 +497,19 @@ def main() -> int:
     min_fold_ratio = float(dr_cfg.get("min_fold_improve_ratio", 0.80)) if delicate_active else float(val_cfg.get("min_fold_improve_ratio", 0.60))
 
     reject_reasons: List[str] = []
-    if delta_vs_best <= min_abs_gain:
-        reject_reasons.append(f"delta_vs_best ({delta_vs_best:.6g}) <= min_abs_gain ({min_abs_gain})")
-    if fold_win_ratio < min_fold_ratio:
-        reject_reasons.append(f"fold_win_ratio ({fold_wins}/{n_folds}={fold_win_ratio:.2f}) < {min_fold_ratio}")
-    if not bootstrap["significant_gain"]:
-        reject_reasons.append(f"bootstrap_ci_low ({bootstrap['ci_low']:.6g}) <= 0 (n_looks={n_looks})")
+    if args.simplification_mode:
+        # Karpathy Simplicity-Win non-inferiority gate: equal/non-inferior score + simpler pipeline = WIN!
+        if delta_vs_best < -non_inf_tol:
+            reject_reasons.append(f"SIMPLIFY_DEGRADED: delta_vs_best ({delta_vs_best:.6g}) < -non_inf_tol ({-non_inf_tol:.6g})")
+        if float(bootstrap.get("ci_low", -1.0)) < -2.5 * non_inf_tol:
+            reject_reasons.append(f"SIMPLIFY_CI_NEGATIVE: bootstrap_ci_low ({bootstrap['ci_low']:.6g}) < {-2.5 * non_inf_tol:.6g}")
+    else:
+        if delta_vs_best <= min_abs_gain:
+            reject_reasons.append(f"delta_vs_best ({delta_vs_best:.6g}) <= min_abs_gain ({min_abs_gain})")
+        if fold_win_ratio < min_fold_ratio:
+            reject_reasons.append(f"fold_win_ratio ({fold_wins}/{n_folds}={fold_win_ratio:.2f}) < {min_fold_ratio}")
+        if not bootstrap["significant_gain"]:
+            reject_reasons.append(f"bootstrap_ci_low ({bootstrap['ci_low']:.6g}) <= 0 (n_looks={n_looks})")
     if not plateau_info["passed"]:
         reject_reasons.append(f"plateau_failed ({plateau_info})")
     if surgical_failures:
@@ -488,6 +527,8 @@ def main() -> int:
         verdict = "SUSPICIOUS_AUDIT_REQUIRED"
     elif args.touched_pipeline:
         verdict = "AUDIT_REQUIRED"
+    elif args.simplification_mode:
+        verdict = "VERIFIED_SIMPLIFY"
     else:
         verdict = "VERIFIED_BEST"
 
@@ -521,6 +562,8 @@ def main() -> int:
 
     if verdict == "REJECT":
         gain_tier_cn = "无有效提升（已拒绝）"
+    elif verdict == "VERIFIED_SIMPLIFY":
+        gain_tier_cn = "化繁为简胜出（复杂度降低且分数持平/不劣化，降低过拟合与超时风险）"
     elif suspicious_jump:
         gain_tier_cn = "异常大幅波动（高危：默认先怀疑泄漏或过拟合，核查前绝不当作有效提升）"
     elif ci_tightness < 0.25:
@@ -582,6 +625,7 @@ def main() -> int:
         "is_anchor": False,
         "has_tunable_params": bool(args.has_tunable_params),
         "touched_pipeline": bool(args.touched_pipeline),
+        "simplification_mode": bool(args.simplification_mode),
         "eval_mode": eval_mode,
         "higher_is_better": higher_is_better,
         "n_search_samples": int(len(search_idx)),
@@ -601,6 +645,7 @@ def main() -> int:
         "surgical": surgical_info,
         "non_degradation": non_degradation_info,
         "domain_slices": domain_slice_info,
+        "residual_diagnostics": res_diag,
         "delicate_regime": delicate_info,
         "lb_ruler": ruler_eval,
         "sober_assessment": sober_assessment,
@@ -608,6 +653,10 @@ def main() -> int:
         "suspicious_jump": suspicious_jump,
         "suspicious_reasons": suspicious_reasons,
         "reject_reasons": reject_reasons,
+        "source_script_path": source_script_path_str,
+        "source_sha256": source_sha256,
+        "structural_ast_hash": structural_ast_hash,
+        "duplicate_ast_of_exp_id": duplicate_ast_of_exp_id,
         "oof_path": str(oof_path),
         "test_path": cand_test_path_str,
         "oof_sha256": cio.sha256_file(oof_path),
@@ -629,7 +678,7 @@ def main() -> int:
     state["experiments_run"] = int(state.get("experiments_run", 0)) + 1
     state["mono_loop_advisory"] = mono_loop_advisory
     state["latest_sober_assessment"] = sober_assessment
-    if verdict == "VERIFIED_BEST":
+    if verdict in ("VERIFIED_BEST", "VERIFIED_SIMPLIFY"):
         state["best_exp_id"] = args.exp_id
         state["best_cv"] = overall_cv
         state["best_oof_path"] = str(oof_path)

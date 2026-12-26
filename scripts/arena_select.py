@@ -456,6 +456,10 @@ def main() -> int:
             f"擂台参赛人数不足：目标孵化 {target_x} 个候选，按至少 {min_mult}x 规则需 {min_pool} 个彼此不同且过基础核验的参赛候选，"
             f"当前仅 {n_valid} 个（还差 {shortfall} 个），请先继续孵化不同路线的候选再开赛！"
         )
+        advisories.append(
+            "探索视角参考（按需自选，不必死板轮询）：精细打磨现有机制 (`refine`) / 换表征或互补思路 (`reframe`) / "
+            "化繁为简删冗余保分 (`simplify` + `--simplification-mode`) / 质疑隐含前提 (`question_assumption`)。"
+        )
     elif n_qualified < target_x:
         status = "INSUFFICIENT_QUALIFIED"
         passed = False

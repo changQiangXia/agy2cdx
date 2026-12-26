@@ -41,9 +41,11 @@ def run_step(cmd: list[str]) -> tuple[int, str, str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Unified 1-command experiment gate (scope + verify + evaluate + k=5 handoff)")
     parser.add_argument("--comp-dir", required=True)
-    parser.add_argument("--exp-id", required=True)
-    parser.add_argument("--oof", required=True)
-    parser.add_argument("--test", required=True)
+    parser.add_argument("--exp-id", default="")
+    parser.add_argument("--oof", default="")
+    parser.add_argument("--test", default="")
+    parser.add_argument("--check-ast-only", action="store_true", help="Pre-execution AST structural duplicate check only (zero compute waste!)")
+    parser.add_argument("--script-path", default="", help="Optional experiment Python script for AST dedup & source_sha256 binding")
     parser.add_argument("--parity-pred", default="")
     parser.add_argument("--parity-idx", default="")
     parser.add_argument("--skip-parity-for-anchor", action="store_true")
@@ -59,10 +61,33 @@ def main() -> int:
     parser.add_argument("--has-tunable-params", action="store_true")
     parser.add_argument("--surgical-mode", action="store_true")
     parser.add_argument("--delicate-regime", action="store_true")
+    parser.add_argument("--simplification-mode", action="store_true")
     parser.add_argument("--touched-pipeline", action="store_true")
     args = parser.parse_args()
 
     comp_dir = pathlib.Path(args.comp_dir).resolve()
+
+    # Optional pre-execution AST structural deduplication (local-autoresearch pattern)
+    if args.check_ast_only:
+        if not args.script_path:
+            print("ERROR: --check-ast-only requires --script-path", file=sys.stderr)
+            return 1
+        sp = pathlib.Path(args.script_path).resolve()
+        ast_h = cio.structural_hash_file(sp)
+        dup = cio.find_duplicate_ast_hash(comp_dir, ast_h, exclude_exp_id=args.exp_id) if ast_h else None
+        out_ast = {
+            "script_path": str(sp),
+            "structural_ast_hash": ast_h,
+            "is_duplicate": dup is not None,
+            "duplicate_of_exp_id": dup,
+        }
+        print(json.dumps(out_ast, indent=2, ensure_ascii=False))
+        return 2 if dup is not None else 0
+
+    if not args.exp_id or not args.oof or not args.test:
+        print("ERROR: --exp-id, --oof, and --test are required unless --check-ast-only is used.", file=sys.stderr)
+        return 1
+
     summary = {"exp_id": args.exp_id, "steps": {}}
 
     # Step 1: Optional Qualitative Scope & Silent-Refactor Guard
@@ -115,6 +140,10 @@ def main() -> int:
         e_cmd.append("--surgical-mode")
     if args.delicate_regime:
         e_cmd.append("--delicate-regime")
+    if args.simplification_mode:
+        e_cmd.append("--simplification-mode")
+    if args.script_path:
+        e_cmd += ["--script-path", args.script_path]
     if args.touched_pipeline:
         e_cmd.append("--touched-pipeline")
 

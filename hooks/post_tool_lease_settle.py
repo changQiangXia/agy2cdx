@@ -201,7 +201,9 @@ def main() -> int:
     lease["history"] = hist[-60:]
     recompute_lease_state(lease)
     try:
-        lease_path.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp = lease_path.parent / f".{lease_path.name}.tmp.{os.getpid()}"
+        tmp.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, lease_path)
     except OSError:
         pass
 

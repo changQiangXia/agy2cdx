@@ -6,11 +6,13 @@ Uses Python stdlib + NumPy (no SciPy/PyYAML/scikit-learn required).
 
 from __future__ import annotations
 
+import ast
 import csv
 import hashlib
 import importlib.util
 import json
 import math
+import os
 import pathlib
 import random
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -31,8 +33,105 @@ def load_json(path: pathlib.Path) -> Dict[str, Any]:
 
 
 def save_json(path: pathlib.Path, obj: Any) -> None:
+    """Atomically write JSON via sibling temp file + os.replace() to prevent corruption on OOM/SIGINT."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def structural_hash_source(source: str) -> Optional[str]:
+    """Compute docstring/comment/whitespace-invariant Python AST SHA-256 fingerprint (local-autoresearch pattern)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if ast.get_docstring(node) is not None and node.body:
+                node.body.pop(0)
+    dumped = ast.dump(tree, include_attributes=False)
+    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
+
+
+def structural_hash_file(path: pathlib.Path) -> Optional[str]:
+    if not path.exists() or path.suffix != ".py":
+        return None
+    try:
+        return structural_hash_source(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
+def find_duplicate_ast_hash(comp_dir: pathlib.Path, ast_hash: str, exclude_exp_id: str = "") -> Optional[str]:
+    """Return prior exp_id matching the exact structural AST hash, or None."""
+    if not ast_hash:
+        return None
+    fp_path = comp_dir / "state" / "ast_fingerprints.json"
+    if fp_path.exists():
+        try:
+            mapping = load_json(fp_path)
+            prev = mapping.get(ast_hash)
+            if prev and prev != exclude_exp_id:
+                return str(prev)
+        except Exception:
+            pass
+    return None
+
+
+def record_ast_hash(comp_dir: pathlib.Path, ast_hash: str, exp_id: str) -> None:
+    if not ast_hash or not exp_id:
+        return
+    fp_path = comp_dir / "state" / "ast_fingerprints.json"
+    mapping: Dict[str, str] = {}
+    if fp_path.exists():
+        try:
+            mapping = load_json(fp_path)
+        except Exception:
+            mapping = {}
+    if ast_hash not in mapping:
+        mapping[ast_hash] = exp_id
+        save_json(fp_path, mapping)
+
+
+def residual_diagnostics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, Any]:
+    """Lightweight diagnostic-only residual bias summary (NEVER changes the selection metric!)."""
+    y = np.asarray(y_true, dtype=np.float64).reshape(-1)
+    p = np.asarray(y_pred, dtype=np.float64).reshape(-1)
+    if len(y) == 0:
+        return {"diagnostic_only": True}
+    err = p - y  # positive = overprediction, negative = underprediction
+    abs_err = np.abs(err)
+    mean_signed = float(np.mean(err))
+    mae = float(np.mean(abs_err))
+    over_ratio = float(np.mean(err > 1e-12))
+    p95_abs = float(np.quantile(abs_err, 0.95))
+
+    y_std = max(float(np.std(y)), 1e-6)
+    if mean_signed > 0.02 * y_std:
+        bias_dir = "系统性高估（预测均值偏高）"
+    elif mean_signed < -0.02 * y_std:
+        bias_dir = "系统性低估（预测均值偏低）"
+    else:
+        bias_dir = "均值基本无偏"
+
+    q20 = float(np.quantile(y, 0.20))
+    q80 = float(np.quantile(y, 0.80))
+    low_m = y <= q20
+    high_m = y >= q80
+    low_bias = float(np.mean(err[low_m])) if int(np.sum(low_m)) > 0 else 0.0
+    high_bias = float(np.mean(err[high_m])) if int(np.sum(high_m)) > 0 else 0.0
+
+    return {
+        "diagnostic_only": True,
+        "signed_mean_error": round(mean_signed, 6),
+        "mae": round(mae, 6),
+        "bias_direction": bias_dir,
+        "overpredict_ratio": round(over_ratio, 4),
+        "worst_5pct_abs_err_threshold": round(p95_abs, 6),
+        "low_tail_signed_bias": round(low_bias, 6),
+        "high_tail_signed_bias": round(high_bias, 6),
+    }
 
 
 def read_jsonl(path: pathlib.Path) -> List[Dict[str, Any]]:

@@ -45,6 +45,10 @@
               "data_cleaning"
             ]
           },
+          "exploration_angle": {
+            "type": "string",
+            "enum": ["refine", "reframe", "simplify", "question_assumption"]
+          },
           "parent_exp_id": { "type": "string" },
           "hypothesis": { "type": "string" },
           "expected_gain_regime": {

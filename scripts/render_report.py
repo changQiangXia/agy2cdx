@@ -25,6 +25,7 @@ import common_io as cio  # noqa: E402
 VERDICT_CN = {
     "ANCHOR_BASELINE": "初始基线",
     "VERIFIED_BEST": "已采纳（当前最佳）",
+    "VERIFIED_SIMPLIFY": "已采纳（化繁为简胜出）",
     "VERIFIED_KEEP": "已验证有效",
     "REJECT": "未采纳",
     "REJECT_AUDIT_FAIL": "复审未通过（已退回）",
@@ -99,6 +100,12 @@ def translate_reason(raw: str) -> str:
         return "本地完整端到端固定种子 A/B 验收未通过"
     if "E2E_OOF_PARITY_DRIFT" in s or "E2E_TEST_PARITY_DRIFT" in s:
         return "完整端到端全链路结果与单独实验不一致（疑似集成/随机流漂移）"
+    if "SOURCE_SHA256_MISMATCH" in s:
+        return "提交前代码文件指纹与当时评估的版本不一致（疑似事后暗改代码）"
+    if "MISSING_SOURCE_SCRIPT" in s:
+        return "缺少与评估记录绑定的源码脚本，无法核验代码一致性"
+    if "SIMPLIFY_DEGRADED" in s or "SIMPLIFY_CI_NEGATIVE" in s:
+        return "精简代码/步骤后分数出现明显回撤（未满足不劣化前提）"
     if "DUPLICATE_CLONE" in s:
         return "与已有候选预测完全相同（无效重复凑数）"
     if "plateau_failed" in s:
@@ -244,6 +251,12 @@ def main() -> int:
                 bad_d_str = f"（掉分切片：{', '.join(str(x) for x in bad_d)}）" if bad_d else ""
                 lines.append(
                     f"- **业务切片防退化检查**：{'✅ 全部稳健' if dsl.get('passed') else '⚠️ 存在业务切片掉分'}（共检查 `{dsl.get('n_slices')}` 个切片）{bad_d_str}"
+                )
+            rd = be.get("residual_diagnostics") or {}
+            if rd.get("bias_direction"):
+                over_pct = float(rd.get("overpredict_ratio") or 0.0) * 100.0
+                lines.append(
+                    f"- **残差偏差诊断（仅辅助排错，不改官方指标）**：{rd.get('bias_direction')}（平均偏差 `{fmt_signed(rd.get('signed_mean_error'))}`，高估样本占比 `{over_pct:.1f}%`，低值段偏差 `{fmt_signed(rd.get('low_tail_signed_bias'))}`，高值段偏差 `{fmt_signed(rd.get('high_tail_signed_bias'))}`）"
                 )
             if boot:
                 p_deg = float(boot.get("p_non_improve", 1.0)) * 100.0

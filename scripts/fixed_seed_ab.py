@@ -106,6 +106,7 @@ def main() -> int:
     parser.add_argument("--b-test", default="", help="Path to End-to-End Candidate B Test predictions (.npy/.csv)")
     parser.add_argument("--expected-b-oof", default="", help="Optional modular Candidate B OOF path to verify E2E parity")
     parser.add_argument("--expected-b-test", default="", help="Optional modular Candidate B Test path to verify E2E parity")
+    parser.add_argument("--script-b", default="", help="Optional Candidate B script path to bind & verify source_sha256 against eval_report.json")
     parser.add_argument("--parity-atol", type=float, default=0.0, help="Override E2E-vs-modular parity tolerance (default 1e-4)")
     parser.add_argument("--timeout", type=int, default=7200, help="Per-command timeout in seconds (default 7200)")
     parser.add_argument("--skip-unavailable", action="store_true", help="Record honest skip when full E2E compute is genuinely unavailable")
@@ -160,6 +161,30 @@ def main() -> int:
     exec_info: Dict[str, Any] = {"executed_live": bool(args.cmd_a or args.cmd_b), "seed": seed}
     failures: List[str] = []
     advisories: List[str] = []
+
+    # Optional source_sha256 integrity binding (local-autoresearch final_protocol pattern)
+    source_binding: Dict[str, Any] = {"checked": False, "ok": True}
+    ev_p = exp_dir / "eval_report.json"
+    ev_expected_sha = None
+    ev_script_str = None
+    if ev_p.exists():
+        ev_d = cio.load_json(ev_p)
+        ev_expected_sha = ev_d.get("source_sha256")
+        ev_script_str = ev_d.get("source_script_path")
+    target_script_b = pathlib.Path(args.script_b).resolve() if args.script_b else (pathlib.Path(ev_script_str) if ev_script_str else None)
+    if target_script_b is not None:
+        source_binding["checked"] = True
+        source_binding["script_path"] = str(target_script_b)
+        if not target_script_b.exists():
+            source_binding["ok"] = False
+            failures.append(f"MISSING_SOURCE_SCRIPT ({target_script_b})")
+        else:
+            actual_sha = cio.sha256_file(target_script_b)
+            source_binding["actual_sha256"] = actual_sha
+            source_binding["expected_sha256"] = ev_expected_sha
+            if ev_expected_sha and actual_sha != ev_expected_sha:
+                source_binding["ok"] = False
+                failures.append(f"SOURCE_SHA256_MISMATCH (expected={ev_expected_sha[:12]}, actual={actual_sha[:12]})")
 
     if args.cmd_a:
         res_a = run_e2e_cmd(args.cmd_a, comp_dir, seed, args.timeout)
@@ -389,6 +414,7 @@ def main() -> int:
         "skipped": False,
         "seed": seed,
         "execution": exec_info,
+        "source_binding": source_binding,
         "parity_vs_modular": parity_info,
         "test_sanity": test_info,
         "metrics": metrics_block,

@@ -120,7 +120,7 @@ LOCKED_SHELL_WRITE_PATTERNS = [
 ]
 
 LEDGER_SHELL_TAMPER_PATTERNS = [
-    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler|shelved_branches|arena_report|submit_lease|submit_lease_prompts)\.json)",
+    r"(?:>>?|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\btruncate\b)[^\n;&|]*(?:registry/(?:experiments|lb_anchors)\.jsonl|state/(?:loop_state|lb_ruler|shelved_branches|arena_report|submit_lease|submit_lease_prompts|ast_fingerprints|parallel_cpu_arena_report)\.json)",
 ]
 
 # Catastrophic host commands that should still prompt the user (`ask`) rather than auto-allow.
@@ -137,6 +137,7 @@ ALLOWED_LEDGER_SCRIPTS = (
     "verify_exp.py",
     "gate_exp.py",
     "arena_select.py",
+    "parallel_cpu_arena.py",
     "fixed_seed_ab.py",
     "consult_climb.py",
     "handoff_snapshot.py",
@@ -165,6 +166,8 @@ MACHINE_LEDGER_SUFFIXES = (
     "/state/loop_owner.json",
     "/state/shelved_branches.json",
     "/state/arena_report.json",
+    "/state/parallel_cpu_arena_report.json",
+    "/state/ast_fingerprints.json",
     "/state/submit_lease.json",
     "/state/submit_lease_prompts.json",
 )
@@ -180,6 +183,7 @@ OWNER_BINDING_SCRIPTS = (
     "brainstorm_codex.sh",
     "gate_exp.py",
     "arena_select.py",
+    "parallel_cpu_arena.py",
     "fixed_seed_ab.py",
     "consult_climb.py",
     "handoff_snapshot.py",
@@ -347,11 +351,17 @@ def _load_consumed_prompts(comp_dir: pathlib.Path) -> set[str]:
         return set()
 
 
+def _atomic_write_json(path: pathlib.Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _record_consumed_prompt(comp_dir: pathlib.Path, phash: str) -> None:
     p = comp_dir / "state" / "submit_lease_prompts.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
     hashes = sorted(_load_consumed_prompts(comp_dir) | {phash})[-64:]
-    p.write_text(json.dumps({"consumed_hashes": hashes}, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_json(p, {"consumed_hashes": hashes})
 
 
 def _load_active_lease(comp_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
@@ -373,7 +383,7 @@ def _load_active_lease(comp_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
             if datetime.datetime.now(datetime.timezone.utc) >= exp_dt:
                 lease["active"] = False
                 lease["status"] = "EXPIRED"
-                p.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                _atomic_write_json(p, lease)
                 return None
         except Exception:
             return None
@@ -396,9 +406,7 @@ def next_beijing_8am(now_utc: Optional[datetime.datetime] = None) -> datetime.da
 
 
 def _save_lease(comp_dir: pathlib.Path, lease: Dict[str, Any]) -> None:
-    p = comp_dir / "state" / "submit_lease.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(lease, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _atomic_write_json(comp_dir / "state" / "submit_lease.json", lease)
 
 
 def _extract_kernel_slug_from_cmd(cmd: str, cwd: str, comp_dir: Optional[pathlib.Path]) -> str:
@@ -812,12 +820,7 @@ def bind_loop_owner(cmd: str, cwd: str, workspace_paths: list[str], conversation
     if comp_dir is None:
         return
     try:
-        owner_file = comp_dir / "state" / "loop_owner.json"
-        owner_file.parent.mkdir(parents=True, exist_ok=True)
-        owner_file.write_text(
-            json.dumps({"owner_conversation_id": conversation_id}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        _atomic_write_json(comp_dir / "state" / "loop_owner.json", {"owner_conversation_id": conversation_id})
     except OSError:
         pass
 

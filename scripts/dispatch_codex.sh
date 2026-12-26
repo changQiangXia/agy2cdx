@@ -111,6 +111,7 @@ HARD RULES (VIOLATION = AUTOMATIC REJECTION):
 9. Run the smoke test first, then the full Nested CV run, and write `run_summary.json` inside the experiment directory.
 10. Report ONLY raw facts and file paths — no optimistic spin.
 11. TUNNEL PROTECTION WITHOUT NEUTERING SPEED: On AutoDL, prefer separating bulk downloads from AGY's shared proxy/SSH tunnel (`env -u http_proxy -u https_proxy -u ALL_PROXY` or `scripts/safe_download.sh --bypass-proxy` / `--data-proxy`) so `kaggle-download-accelerator` can run at FULL speed! ONLY when bulk downloads must share AGY's tunnel, keep `HF_HUB_ENABLE_HF_TRANSFER=0`, leave ~20-30% headroom (`--max-overall-download-limit=40M -x 8 -s 8 -j 2`), run at most 1 bulk download at a time, cap parallel Kaggle crawlers to `<= 3` workers with brief pacing, and quiet progress-bar stdout floods.
+12. CLEAN LOG REDIRECTION (NO STDOUT FLOODS): Redirect noisy training/sweep/inference commands to a log file (`> experiments/<exp_id>/run.log 2>&1` instead of piping `| tee` into stdout); read back only compact summary lines (`grep` key metrics) or `tail -n 50` on failure so context stays crisp and high-signal.
 
 PROMPT
   if [[ -n "${SCOPED_CTX}" ]]; then

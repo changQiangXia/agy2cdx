@@ -147,7 +147,7 @@ STRICT DISCIPLINE:
 1. ZERO DUPLICATION: Every idea MUST be orthogonal to the currently running job AND must NOT repeat anything in the Negative Pitfall Blacklist (`lessons_negative.md`) or recent rejected siblings.
 2. RESPECT DIMINISHING RETURNS & SAFE-PRESERVATION: On an already-strong backbone, prioritize delicate refinements of existing mechanisms, surgical conflict-row rules (`<= 5%` rows, high precision), calibration/rank/logit blends, and genuinely orthogonal model/feature families — NEVER propose sprawling multi-variable rewrites or hardcoded magic numbers!
 3. ZERO MAGIC NUMBERS: For every parametric idea, specify the exact Nested-CV search space (fit on K-1 folds, transform held-out fold k, plateau ±5%/±10%).
-4. RESPECT ARENA DIVERSITY (`3x -> x`): Propose diverse `action_tag` directions so the arena pool isn't stuck in one narrow rut.
+4. RESPECT ARENA DIVERSITY (`3x -> x`) & 4 SOFT EXPLORATION ANGLES: Propose diverse `action_tag` directions and draw flexibly from the 4 complementary lenses (`refine` 精细打磨现有有效机制 / `reframe` 换表征或互补思路 / `simplify` 化繁为简删冗余保分 / `question_assumption` 质疑被默认的隐含前提 — set `exploration_angle` on each idea; pick whichever angles truly fit the current bottleneck, NEVER rigid forced rotation!).
 5. CHECK UNUSED ASSETS, SHELVED BRANCHES & CLIMB ANALOGIES CRITICALLY: Inspect `data_inventory.json`, `shelved_branches.json`, and `climb_brief_latest.md` for inspiration and known failure modes — NEVER copy past Kaggle tricks blindly; discard any analogy that does not fit THIS competition's exact data structure and metric!
 6. NEVER reference or request reading `locked/lockbox_idx.json`.
 7. Write the `summary` and key explanations in crisp, plain Chinese (少黑话) so AGY and the user can scan them in 15 seconds.
@@ -174,12 +174,19 @@ lines = [
     "",
     "## 建议优先推进的正交候选思路",
     "",
-    "| 编号 | 策略类型 | 算力层级 | 泄漏风险 | 核心假设与不重复原因 | 落地要点 |",
-    "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    "| 编号 | 策略类型 | 探索视角 | 算力层级 | 泄漏风险 | 核心假设与不重复原因 | 落地要点 |",
+    "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
 ]
+angle_cn = {
+    "refine": "精细打磨",
+    "reframe": "换思路/表征",
+    "simplify": "化繁为简",
+    "question_assumption": "质疑前提",
+}
 for item in data.get("orthogonal_ideas") or []:
+    ang = angle_cn.get(str(item.get("exploration_angle") or ""), str(item.get("exploration_angle") or "-"))
     lines.append(
-        f"| `{item.get('idea_id')}` | `{item.get('action_tag')}` | `{item.get('compute_tier')}` | `{item.get('leakage_risk')}` | "
+        f"| `{item.get('idea_id')}` | `{item.get('action_tag')}` | {ang} | `{item.get('compute_tier')}` | `{item.get('leakage_risk')}` | "
         f"{item.get('hypothesis')}（差异：{item.get('why_not_duplicate_of_failed_or_running')}） | {item.get('exact_implementation_outline')} |"
     )
 if data.get("shelved_reopen_recommendation"):
@@ -206,6 +213,7 @@ res = {
         {
             "idea_id": "idea_parallel_01",
             "action_tag": "calibration",
+            "exploration_angle": "refine",
             "parent_exp_id": "best",
             "hypothesis": "Dry-run placeholder: Nested-CV temperature/rank calibration on cached OOFs while GPU job runs.",
             "expected_gain_regime": "micro_safe_gain",

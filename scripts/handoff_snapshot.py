@@ -117,6 +117,20 @@ def build_codex_scoped_context(comp_dir: pathlib.Path, parent_exp_id: str = "") 
         if rs.get("status") == "CALIBRATED" and rs.get("qualitative_guidance"):
             lines.append(f"- Qualitative online probe ruler: {rs['qualitative_guidance']}")
 
+    # Diagnostic-only residual bias summary of target parent / best (local-autoresearch bike pattern — never alters metric!)
+    best_or_parent = parent_id or str(state.get("best_exp_id") or "")
+    if best_or_parent:
+        ev_bp = comp_dir / "experiments" / best_or_parent / "eval_report.json"
+        if ev_bp.exists():
+            rd = (cio.load_json(ev_bp).get("residual_diagnostics") or {})
+            if rd.get("bias_direction"):
+                lines.append(
+                    f"- Residual Diagnostics (diagnostic-only on `{best_or_parent}`, Search OOF): "
+                    f"{rd.get('bias_direction')} (signed_mean_err={rd.get('signed_mean_error')}, "
+                    f"overpredict_ratio={rd.get('overpredict_ratio')}, "
+                    f"low_tail_bias={rd.get('low_tail_signed_bias')}, high_tail_bias={rd.get('high_tail_signed_bias')})"
+                )
+
     # Negative pitfall blacklist (last 10 bullets)
     neg_p = comp_dir / "registry" / "lessons_negative.md"
     if neg_p.exists():

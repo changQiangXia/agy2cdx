@@ -23,7 +23,7 @@ description: >-
 6. **High-Anchor Delicate Regime, Minimally Invasive Surgery & Non-Degradation (边缘效应精细微调 + 微创 + 不劣化铁律)**:
    - **0-Edit Reproduction First**: Before touching a single line of a strong public notebook, first verify faithful local reproduction and lock it as `ANCHOR_BASELINE`.
    - **Diminishing Marginal Returns (`--delicate-regime`)**: The stronger the base notebook, the more restrained and deliberate each edit MUST be — judged **qualitatively by single-variable intent, NOT rigid line counts**! Use [diff_budget_guard.py](./scripts/diff_budget_guard.py) to block objective silent scope creep (secretly altering seeds, fold splits, or model hyperparameters during post-processing) while letting Codex Red-Team Audit assess conceptual restraint qualitatively. Enable stricter `>= 80%` fold wins, a tightened `0.5%` `SUSPICIOUS_JUMP` red-team audit trigger, and **welcome tiny verified micro-gains (`>= 1e-7`, e.g. `+0.0001`)** as long as they are certain, non-overfit, non-degrading, and reproducible online — NEVER bundle multiple unrelated changes chasing a dramatic jump!
-   - **Refine Existing Approaches, Don't Reinvent or Over-Clever (已有做法做细腻，不造轮子不弄巧成拙；改不好就原封不动明哲保身)**: Prefer refining proven mechanisms already present in strong public notebooks over inventing complex replacements from scratch. Default to **keeping the original untouched**: any refinement that fails even ONE gate (or fails the 10% Lockbox) is automatically rolled back to the intact safe baseline — leaving the original unharmed is ALWAYS better than forcing a clever-looking regression!
+   - **Refine Existing Approaches, Don't Reinvent or Over-Clever (已有做法做细腻，不造轮子不弄巧成拙；改不好就原封不动明哲保身；化繁为简也算赢)**: Prefer refining proven mechanisms already present in strong public notebooks over inventing complex replacements from scratch. Default to **keeping the original untouched**: any refinement that fails even ONE gate (or fails the 10% Lockbox) is automatically rolled back to the intact safe baseline — leaving the original unharmed is ALWAYS better than forcing a clever-looking regression! Conversely, removing redundant steps/features/complexity while keeping an equal/non-inferior score with zero fold or slice degradation IS a first-class win (**Karpathy Simplicity Win**: pass `--simplification-mode` to `gate_exp.py`/`evaluate.py` → `VERIFIED_SIMPLIFY`)!
    - **Non-Degradation**: Guard worst-fold regression, 5 quantile prediction slices (`Q1..Q5`), and Bootstrap downside risk (`p_degrade <= 2.5%`). If an idea hurts a fold/slice, apply convex damping (`λ ∈ (0, 1]`) or roll back!
    - **Minimally Invasive Surgery (`--surgical-mode`)**: For conflict-row overrides / custom modules, enforce `modification_rate <= 5%`, `surgical_precision >= 70%`, `test/oof_mod_ratio in [0.4, 2.5]` — better to flip fewer rows than cause collateral damage (*宁可少翻绝不误伤*).
 7. **Qualitative Online Probe Ruler (线上探针定性标尺)**: Once `>= 3` user-approved online submissions are logged in `registry/lb_anchors.jsonl`, use [lb_ruler.py](./scripts/lb_ruler.py) to summarize **qualitative** transfer patterns (NO brittle numeric `CV->LB` regression or overfit fold weights!): overall directional reliability grade (`高度一致`/`大体一致`/`存在分歧`), high-trust reference fold(s) (`watch_folds`) and optional domain slices (`watch_slices` when `slice_cols` is configured), whether the CV-LB gap is stable or widening, and which change types historically helped vs backfired online. `evaluate.py` blocks candidates that degrade high-trust `watch_folds` or `watch_slices`.
@@ -118,7 +118,7 @@ Follow the **Tiered OOF-First Hierarchy** (minimal training, zero blind LB guess
 ### Phase 3 — Autonomous Self-Auditing Iteration Loop
 Read [postprocess_protocol.md](./references/postprocess_protocol.md) and [error_analysis_pivot.md](./references/error_analysis_pivot.md).
 Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target-candidates x` is active) or Circuit Breaker fires:
-1. **Pick ONE Single-Variable Hypothesis** from `registry/idea_backlog.md` (prioritizing verified `tricks_vault/` modules, `kaggle-score-climb` analogies from `state/climb_brief_latest.md`, `TIER_B` extracted tricks, diverse `TIER_A` blending, error-analysis findings, or reopening a shelved branch from `state/shelved_branches.json`).
+1. **Pick ONE Single-Variable Hypothesis** from `registry/idea_backlog.md` (prioritizing verified `tricks_vault/` modules, `kaggle-score-climb` analogies from `state/climb_brief_latest.md`, `TIER_B` extracted tricks, diverse `TIER_A` blending, error-analysis / diagnostic-only residual bias findings, or reopening a shelved branch from `state/shelved_branches.json`; flexibly draw from 4 soft exploration angles — `refine` 精细打磨 / `reframe` 换思路表征 / `simplify` 化繁为简 / `question_assumption` 质疑隐含前提 — without rigid rotation).
    - **Proactive `climb` Inspiration & Counterexample Check (合则借鉴，不合则弃)**: Before trying an unfamiliar post-processing / feature / ensembling trick — or when `consecutive_no_gain >= 2` — query `kaggle-score-climb` to see proven variants and **counterexamples (失效侧)**, then judge strictly by THIS competition's own error analysis & Nested CV:
      ```bash
      python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage pivot --query "<symptom_or_metric>" --technique "<technique_name>"
@@ -135,15 +135,21 @@ Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target
      ```bash
      bash scripts/audit_codex.sh --mode pre_exec_leakage --comp-dir <comp_dir> --exp-id <exp_id> --script-path <comp_dir>/experiments/<exp_id>/train.py --out <comp_dir>/experiments/<exp_id>/pre_leakage_audit.json
      ```
-4. **Unified 1-Command Gatekeeper (`gate_exp.py`, chains Scope Guard + Verify + Evaluate + k=5 Handoff)**:
-   ```bash
-   python3 scripts/gate_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
-     --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> \
-     [--base-file <base_py_or_nb> --cand-file <cand_py_or_nb> --scope-mode postprocess] \
-     --action-tag <postprocess|ensemble|surgical|feature|calibration|...> --parent-exp <parent_id> \
-     --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--delicate-regime] [--touched-pipeline]
-   ```
-   *(Every 5 experiments, `gate_exp.py` auto-refreshes `state/handoff_snapshot.md` — use `/compact` or open a fresh session reading `state/handoff_snapshot.md` when context grows long to prevent long-horizon decay! Underlying `diff_budget_guard.py`, `verify_exp.py`, and `evaluate.py` remain directly callable whenever fine-grained control is needed.)*
+4. **Pre-Run AST Dedup & Unified 1-Command Gatekeeper (`gate_exp.py`, chains Scope Guard + Verify + Evaluate + k=5 Handoff)**:
+   - Optional 0-compute pre-check before running an edited Python script to avoid re-running comment/whitespace-only clones:
+     ```bash
+     python3 scripts/gate_exp.py --comp-dir <comp_dir> --check-ast-only --script-path <comp_dir>/experiments/<exp_id>/run.py
+     ```
+   - Gate & record experiment (also computes diagnostic-only `residual_diagnostics` without altering the official selection metric, and binds `source_sha256` when `--script-path` is given):
+     ```bash
+     python3 scripts/gate_exp.py --comp-dir <comp_dir> --exp-id <exp_id> \
+       --oof <oof> --test <test> --parity-pred <pp> --parity-idx <pi> \
+       [--script-path <comp_dir>/experiments/<exp_id>/run.py] \
+       [--base-file <base_py_or_nb> --cand-file <cand_py_or_nb> --scope-mode postprocess] \
+       --action-tag <postprocess|ensemble|surgical|feature|calibration|...> --parent-exp <parent_id> \
+       --hypothesis "<hypothesis>" [--has-tunable-params] [--surgical-mode] [--delicate-regime] [--simplification-mode] [--touched-pipeline]
+     ```
+   *(Every 5 experiments, `gate_exp.py` auto-refreshes `state/handoff_snapshot.md` — use `/compact` or open a fresh session reading `state/handoff_snapshot.md` when context grows long to prevent long-horizon decay! For rapid overnight/CPU-only `3x -> x` Arena incubation, you may also fan out 2–3 concurrent CPU-only workers sharing the live `best` incumbent under an atomic ledger lock via `python3 scripts/parallel_cpu_arena.py --comp-dir <comp_dir> --spec-dir <dir> --workers 2 --gate-after` — NEVER GPU!)*
 5. **Tiered Red-Team Audit (Hostile Falsification)**:
    - If `evaluate.py` outputs `SUSPICIOUS_AUDIT_REQUIRED` or `AUDIT_REQUIRED`, IMMEDIATELY run Codex skeptical audit (AGY narrative excluded!):
      ```bash
@@ -165,7 +171,8 @@ Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target
      python3 scripts/fixed_seed_ab.py --comp-dir <comp_dir> --exp-id <exp_id> --seed 42 \
        --cmd-a "<baseline_e2e_cmd>" --a-oof <a_oof> --a-test <a_test> \
        --cmd-b "<cand_e2e_cmd>" --b-oof <b_oof> --b-test <b_test> \
-       --expected-b-oof <experiments/exp_id/oof_pred.npy> --expected-b-test <experiments/exp_id/test_pred.npy>
+       --expected-b-oof <experiments/exp_id/oof_pred.npy> --expected-b-test <experiments/exp_id/test_pred.npy> \
+       [--script-b <experiments/exp_id/run.py>]
      ```
      *(If compute truly cannot rerun full training end-to-end, log honestly via `--skip-unavailable --skip-reason "..."` — never silently pretend it passed!)*
    - Once at least `3 * x` distinct verified contenders have been incubated (when `--target-candidates x` / `arena.enabled == true`), run the round-robin arena on Search OOF (automatically eliminates any candidate with a FAILED `fixed_seed_ab_report.json`; Lockbox stays 100% sealed!):

@@ -107,22 +107,57 @@ def main() -> int:
             best_verify = cio.load_json(vp)
 
     # Check 2: Verified improvement over anchor (Nested OOF + Bootstrap CI > 0 + fold majority)
+    # Supports VERIFIED_SIMPLIFY (Karpathy simplicity win): directly verifies net significant gain over anchor on Search OOF!
     c2_ok = False
+    c2_vs_anchor_boot = None
+    c2_vs_anchor_fold_ratio = None
     if best_id and anchor_id and best_id != anchor_id and best_eval is not None:
-        c2_ok = bool(
-            best_eval.get("verdict") in ("VERIFIED_BEST", "VERIFIED_KEEP")
-            and float(best_eval.get("delta_vs_anchor", 0.0)) > 0.0
-            and bool((best_eval.get("bootstrap") or {}).get("significant_gain", False))
-            and float(best_eval.get("fold_win_ratio", 0.0)) >= min_fold_ratio
-        )
+        if best_eval.get("verdict") == "VERIFIED_SIMPLIFY":
+            d_anc = float(best_eval.get("delta_vs_anchor", 0.0))
+            if d_anc > 0.0 and state.get("best_oof_path") and state.get("anchor_oof_path"):
+                y_chk, f_chk, _ = cio.load_folds(comp_dir, cfg)
+                lb_chk = cio.load_lockbox(comp_dir, len(y_chk))
+                s_idx = np.asarray(lb_chk["search_indices"], dtype=np.int64)
+                m_mod = cio.load_locked_metric(comp_dir)
+                hib = bool(getattr(m_mod, "HIGHER_IS_BETTER", cfg.get("higher_is_better", False)))
+                em = str(getattr(m_mod, "EVAL_MODE", cfg.get("eval_mode", "overall_oof")))
+                b_oof_s = cio.load_array(pathlib.Path(state["best_oof_path"]))[s_idx]
+                a_oof_s = cio.load_array(pathlib.Path(state["anchor_oof_path"]))[s_idx]
+                _, b_fs = cio.eval_with_mode(m_mod, y_chk[s_idx], b_oof_s, f_chk[s_idx], eval_mode=em)
+                _, a_fs = cio.eval_with_mode(m_mod, y_chk[s_idx], a_oof_s, f_chk[s_idx], eval_mode=em)
+                fw_a = sum(1 for fk in b_fs if cio.signed_delta(b_fs[fk], a_fs[fk], hib) > 0.0)
+                c2_vs_anchor_fold_ratio = round(fw_a / float(max(1, len(b_fs))), 4)
+                c2_vs_anchor_boot = cio.paired_bootstrap_ci(
+                    y_chk[s_idx], b_oof_s, a_oof_s,
+                    metric_fn=m_mod.compute_metric,
+                    higher_is_better=hib,
+                    n_resamples=int(val_cfg.get("bootstrap_resamples", 1000)),
+                    alpha=float(val_cfg.get("bootstrap_alpha", 0.05)),
+                    n_looks=1,
+                    seed=42,
+                )
+                c2_ok = bool(c2_vs_anchor_boot["significant_gain"] and c2_vs_anchor_fold_ratio >= min_fold_ratio)
+        else:
+            c2_ok = bool(
+                best_eval.get("verdict") in ("VERIFIED_BEST", "VERIFIED_KEEP")
+                and float(best_eval.get("delta_vs_anchor", 0.0)) > 0.0
+                and bool((best_eval.get("bootstrap") or {}).get("significant_gain", False))
+                and float(best_eval.get("fold_win_ratio", 0.0)) >= min_fold_ratio
+            )
     checks["verified_improvement_over_anchor"] = {
         "ok": c2_ok,
         "best_exp_id": best_id,
         "anchor_exp_id": anchor_id,
         "verdict": best_eval.get("verdict") if best_eval else None,
         "delta_vs_anchor": best_eval.get("delta_vs_anchor") if best_eval else None,
-        "bootstrap_significant": (best_eval.get("bootstrap") or {}).get("significant_gain") if best_eval else None,
-        "fold_win_ratio": best_eval.get("fold_win_ratio") if best_eval else None,
+        "bootstrap_significant": (
+            c2_vs_anchor_boot["significant_gain"] if c2_vs_anchor_boot is not None
+            else ((best_eval.get("bootstrap") or {}).get("significant_gain") if best_eval else None)
+        ),
+        "fold_win_ratio": (
+            c2_vs_anchor_fold_ratio if c2_vs_anchor_fold_ratio is not None
+            else (best_eval.get("fold_win_ratio") if best_eval else None)
+        ),
     }
     if not c2_ok:
         missing.append("verified_improvement_over_anchor")
