@@ -188,9 +188,9 @@ def main() -> int:
     climb_st = state.get("climb") or {}
     if climb_st.get("consulted"):
         st_list = "、".join(climb_st.get("stages_consulted") or [])
-        lines.append(f"- **历史经验库检索（`kaggle-score-climb`）**：✅ 已调用 `{climb_st.get('consult_count', 1)}` 次（覆盖阶段：{st_list or '-'}）")
+        lines.append(f"- **历史经验库参考（`kaggle-score-climb`）**：已参考 `{climb_st.get('consult_count', 1)}` 次（阶段：{st_list or '-'}，仅供启发与避坑）")
     else:
-        lines.append("- **历史经验库检索（`kaggle-score-climb`）**：⚠️ 本赛尚未调用经验库（建议用 `scripts/consult_climb.py` 检索 264 场战例与技法反例）")
+        lines.append("- **历史经验库参考（`kaggle-score-climb`）**：本次未调用（按赛题需要可随时用 `scripts/consult_climb.py` 查阅启发）")
     shelved_p = comp_dir / "state" / "shelved_branches.json"
     if shelved_p.exists():
         shelved_list = cio.load_json(shelved_p)

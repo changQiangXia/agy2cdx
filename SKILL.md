@@ -56,7 +56,7 @@ Before improvising tools, run [preflight_autodl.sh](./scripts/preflight_autodl.s
 | Role | Installed Skill | When to Invoke |
 | :--- | :--- | :--- |
 | Public Zone Intel | `nvidia-kaggle-skill` | Phase 0/1/Pivot: fetch competition metadata, top & diverse public kernels, discussions, quota |
-| Past Experience & Stats | `kaggle-score-climb` (`KExperienceSkill`) | **Mandatory active bridge via `scripts/consult_climb.py`** at Phase 0, Ideation/Brainstorm, and every `>= 2` consecutive no-gain / Pivot (`recommend.py`, `case_search.py --deep`, `gm_claim_search.py --strict-units 2`, `technique_lookup.py`, `lb_noise.py`, `submission_guard.py`) |
+| Past Experience & Stats | `kaggle-score-climb` (`KExperienceSkill`) | **Active low-friction reference via `scripts/consult_climb.py`** at Phase 0, Brainstorm, and stalled pivots (`recommend.py`, `case_search.py --deep`, `gm_claim_search.py --strict-units 2`, `technique_lookup.py`, `lb_noise.py`, `submission_guard.py`) — use for inspiration & counterexamples, NEVER copy blindly! |
 | Fast Resumable Pulls | `kaggle-download-accelerator` (`KAccelerator`) | Phase 0/1: download data, public kernel outputs/fold checkpoints (`fetch_kernel_output_version.py`), HF weights |
 | Competition Ops & Code Mode | `agentic-kaggle-skill` (`KSkills`) | Phase 0/4: rules, Classic CSV vs Code/Notebook offline-rerun packaging & Kaggle GPU offload |
 | Hybrid GPU Dispatch | `hybrid-compute-autodl-colab` (`AgyColabAutodl`) | Phase 2: keep AutoDL in No-GPU mode; offload zero-training OOF reconstruction & single-GPU inference to Colab Ultra (`L4`/`T4`) and tear down idle runtimes |
@@ -76,8 +76,8 @@ Read [phase0_cv_and_audit.md](./references/phase0_cv_and_audit.md) before lockin
    bash scripts/init_competition.sh --slug <slug> --comp-dir <comp_dir> --mode <classic_csv|code_notebook> --metric <name> --higher-is-better <true|false> [--target-candidates <x>] [--delicate-regime] --activate
    ```
 2. Gather competition facts via `nvidia-kaggle-skill` (`fetch_competition_info.py`) and classify submission mode (`classic_csv` vs `code_notebook` per `agentic-kaggle-skill`).
-3. **Actively Consult Past Experience & Persistent Vault (MANDATORY — Do NOT skip!)**:
-   Run our 1-command bridge to `kaggle-score-climb` (automatically invokes `recommend.py` + `case_search.py --deep` + `gm_claim_search.py --strict-units 2`, writing `state/climb_brief_latest.md` for both AGY and Codex) AND inspect `tricks_vault/vault_index.jsonl` to seed `registry/idea_backlog.md`:
+3. **Actively Consult Past Experience & Persistent Vault (启发与避坑，严禁生搬硬套)**:
+   Run our 1-command bridge to `kaggle-score-climb` (runs `recommend.py` + `case_search.py --deep` + `gm_claim_search.py --strict-units 2`, writing `state/climb_brief_latest.md` for AGY and Codex) AND inspect `tricks_vault/vault_index.jsonl` to spark candidate ideas — **critically filter every retrieved case/claim against THIS competition's actual data & metric, and freely discard anything that does not fit**:
    ```bash
    python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage phase0 --task "<task_desc>" --tags "<tags>"
    ```
@@ -119,7 +119,7 @@ Follow the **Tiered OOF-First Hierarchy** (minimal training, zero blind LB guess
 Read [postprocess_protocol.md](./references/postprocess_protocol.md) and [error_analysis_pivot.md](./references/error_analysis_pivot.md).
 Repeat until Graduation Gate passes (including `>= 3x` arena pool when `--target-candidates x` is active) or Circuit Breaker fires:
 1. **Pick ONE Single-Variable Hypothesis** from `registry/idea_backlog.md` (prioritizing verified `tricks_vault/` modules, `kaggle-score-climb` analogies from `state/climb_brief_latest.md`, `TIER_B` extracted tricks, diverse `TIER_A` blending, error-analysis findings, or reopening a shelved branch from `state/shelved_branches.json`).
-   - **Proactive `climb` Technique Check**: Before trying a brand-new post-processing / feature / ensembling trick — or whenever `consecutive_no_gain >= 2` — actively query `kaggle-score-climb` for proven support, **counterexamples (失效侧)**, and first-step experiments:
+   - **Proactive `climb` Inspiration & Counterexample Check (合则借鉴，不合则弃)**: Before trying an unfamiliar post-processing / feature / ensembling trick — or when `consecutive_no_gain >= 2` — query `kaggle-score-climb` to see proven variants and **counterexamples (失效侧)**, then judge strictly by THIS competition's own error analysis & Nested CV:
      ```bash
      python3 scripts/consult_climb.py --comp-dir <comp_dir> --stage pivot --query "<symptom_or_metric>" --technique "<technique_name>"
      ```

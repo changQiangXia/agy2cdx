@@ -146,9 +146,9 @@ def render_brief_md(report: Dict[str, Any]) -> str:
         add_section("5. 指定案例深卡 (`case_card.py`)", report.get("case_card"), 4000)
 
     lines.extend([
-        "## 使用约束（防拍脑袋 & 控 Token）",
-        "- 引用经验时必须保留来源 `slug` / `claim_id` 与证据等级，严禁把未核验数字当成绝对规律。",
-        "- 跨场迁移技法前，先看反例/失效侧，只取 1–3 条最高 ROI 假设写入 `registry/idea_backlog.md` 做单变量 Nested-CV 证伪。",
+        "## 使用原则（启发与避坑为主，严禁生搬硬套）",
+        "- 历史战例与 GM 断言仅供灵感启发和排查反例/失效侧，**绝不可照搬硬套**；不同赛题数据分布与指标机理不同，不适配本题的经验直接果断舍弃。",
+        "- 一切以本题的数据诊断、错例分析与本地 Nested-CV 实测为准；若采纳某条启发，保留来源 `slug` / `claim_id` 并按单变量证伪。",
     ])
     return "\n".join(lines) + "\n"
 

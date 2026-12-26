@@ -2691,14 +2691,14 @@ def test_active_climb_consultation_and_nudges(tmp_root: pathlib.Path) -> None:
 
     sober_hook = [sys.executable, str(HOOKS_DIR / "pre_invocation_sober_anchor.py")]
 
-    # 1. Before consulting climb -> PreInvocation MUST actively nudge AGY to run consult_climb.py!
+    # 1. Before consulting climb -> PreInvocation gently suggests consult_climb.py (explicitly warning against blind copying!)
     r_nudge0 = run(sober_hook, stdin_text=json.dumps({
         "invocationNum": 0, "conversationId": "c-climb",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
     assert r_nudge0.returncode == 0
     msg0 = json.loads(r_nudge0.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "经验库未调用提醒" in msg0 and "consult_climb.py" in msg0
+    assert "经验库参考提示" in msg0 and "consult_climb.py" in msg0 and "生搬硬套" in msg0
 
     # 2. Run consult_climb.py --stage phase0 --technique isotonic
     r_cc = run([
@@ -2714,13 +2714,13 @@ def test_active_climb_consultation_and_nudges(tmp_root: pathlib.Path) -> None:
     brief_md = (comp_dir / "state" / "climb_brief_latest.md").read_text(encoding="utf-8")
     assert "GM-042" in brief_md and "isotonic" in brief_md
 
-    # PreInvocation should NO LONGER show the Phase-0 un-consulted warning
+    # PreInvocation should NO LONGER show the Phase-0 un-consulted suggestion
     r_after = run(sober_hook, stdin_text=json.dumps({
         "invocationNum": 0, "conversationId": "c-climb",
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
     msg_after = json.loads(r_after.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "经验库未调用提醒" not in msg_after
+    assert "经验库参考提示" not in msg_after
 
     # brainstorm_codex.sh --dry-run MUST auto-inject climb_brief_latest.md into Codex prompt!
     r_bs = run([
@@ -2732,11 +2732,11 @@ def test_active_climb_consultation_and_nudges(tmp_root: pathlib.Path) -> None:
     bs_prompt = (comp_dir / "state" / "brainstorm_prompt_latest.md").read_text(encoding="utf-8")
     assert "KAGGLE-SCORE-CLIMB EXPERIENCE BRIEF" in bs_prompt and "GM-042" in bs_prompt
 
-    # render_report.py MUST show climb consultation status
+    # render_report.py MUST show climb consultation status neutrally
     r_rep = run([sys.executable, str(SCRIPTS_DIR / "render_report.py"), "--comp-dir", str(comp_dir)])
-    assert r_rep.returncode == 0 and "已调用 `1` 次（覆盖阶段：phase0）" in r_rep.stdout
+    assert r_rep.returncode == 0 and "已参考 `1` 次（阶段：phase0" in r_rep.stdout
 
-    # 3. When stalled (consecutive_no_gain >= 2 and >= 2 runs since last climb consult) -> PreInvocation MUST nudge pivot re-query!
+    # 3. When stalled (consecutive_no_gain >= 2 and >= 2 runs since last climb consult) -> gentle pivot inspiration hint!
     st_p = comp_dir / "state" / "loop_state.json"
     st = json.loads(st_p.read_text(encoding="utf-8"))
     st["experiments_run"] = 3
@@ -2747,7 +2747,7 @@ def test_active_climb_consultation_and_nudges(tmp_root: pathlib.Path) -> None:
         "cwd": str(comp_dir), "workspacePaths": [str(comp_dir)],
     }))
     msg_piv = json.loads(r_piv.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "卡分查库提醒" in msg_piv and "--stage pivot" in msg_piv
+    assert "卡分启发提示" in msg_piv and "--stage pivot" in msg_piv and "果断跳过" in msg_piv
     print("  -> PASS")
 
 

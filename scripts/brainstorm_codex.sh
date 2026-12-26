@@ -148,7 +148,7 @@ STRICT DISCIPLINE:
 2. RESPECT DIMINISHING RETURNS & SAFE-PRESERVATION: On an already-strong backbone, prioritize delicate refinements of existing mechanisms, surgical conflict-row rules (`<= 5%` rows, high precision), calibration/rank/logit blends, and genuinely orthogonal model/feature families — NEVER propose sprawling multi-variable rewrites or hardcoded magic numbers!
 3. ZERO MAGIC NUMBERS: For every parametric idea, specify the exact Nested-CV search space (fit on K-1 folds, transform held-out fold k, plateau ±5%/±10%).
 4. RESPECT ARENA DIVERSITY (`3x -> x`): Propose diverse `action_tag` directions so the arena pool isn't stuck in one narrow rut.
-5. CHECK UNUSED ASSETS & SHELVED BRANCHES: Inspect `data_inventory.json` for overlooked auxiliary tables/metadata and `shelved_branches.json` for promising non-adjacent branches worth reopening.
+5. CHECK UNUSED ASSETS, SHELVED BRANCHES & CLIMB ANALOGIES CRITICALLY: Inspect `data_inventory.json`, `shelved_branches.json`, and `climb_brief_latest.md` for inspiration and known failure modes — NEVER copy past Kaggle tricks blindly; discard any analogy that does not fit THIS competition's exact data structure and metric!
 6. NEVER reference or request reading `locked/lockbox_idx.json`.
 7. Write the `summary` and key explanations in crisp, plain Chinese (少黑话) so AGY and the user can scan them in 15 seconds.
 

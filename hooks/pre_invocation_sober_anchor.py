@@ -185,7 +185,7 @@ def main() -> int:
         except Exception:
             pass
 
-    # Active reminder if kaggle-score-climb (264-case experience DB + 364 GM claims) hasn't been consulted yet or stalled!
+    # Gentle, non-dogmatic nudge for kaggle-score-climb (inspiration & counterexamples, NEVER force copying!)
     climb_info = state.get("climb") or {}
     climb_consulted = bool(climb_info.get("consulted")) or (comp_dir / "state" / "climb_brief_latest.json").exists()
     climb_last_exp = int(climb_info.get("last_experiments_run", -1))
@@ -193,13 +193,13 @@ def main() -> int:
     climb_nudge = ""
     if not climb_consulted:
         climb_nudge = (
-            f"\n- 经验库未调用提醒：本赛尚未检索 `kaggle-score-climb`（264 场战例 + 364 条 GM 断言 + 技法反例）！"
-            f"请优先执行 `python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage phase0` 获取结构类比与高复现技法，切勿凭感觉闭门造车。"
+            f"\n- 经验库参考提示：本赛尚未查阅 `kaggle-score-climb`（264 场战例与技法反例），"
+            f"可顺手跑一次 `python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage phase0` 获取启发与避坑参考（结合本题实情取舍，切忌生搬硬套）。"
         )
     elif cons_no_gain >= 2 and (exp_run_now - climb_last_exp) >= 2:
         climb_nudge = (
-            f"\n- 卡分查库提醒：已连续 {cons_no_gain} 轮无提升，请立刻带着当前瓶颈/错例关键词重查 `kaggle-score-climb`："
-            f"`python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage pivot --query \"<当前痛点关键词>\"`，从 264 场历史战例与技法反例里找破局点！"
+            f"\n- 卡分启发提示：已连续 {cons_no_gain} 轮无提升，可按需带当前错例关键词查一次 `kaggle-score-climb`："
+            f"`python3 scripts/consult_climb.py --comp-dir \"{comp_dir}\" --stage pivot --query \"<当前痛点>\"`（仅供跨场启发与查反例，不适配本题则果断跳过）。"
         )
 
     anchor_msg = (

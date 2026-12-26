@@ -15,7 +15,7 @@
 - **Anti-Tunnel-Choking Pacing Rule**: Batch public notebook/discussion ingestion smoothly (`10–15` items per batch, concurrency `<= 3`, brief `0.5s` pacing); avoid extreme `xargs -P 6+` / high-worker scraper storms on AutoDL's shared tunnel!
 
 ## 2. `kaggle-score-climb` (`changQiangXia/KExperienceSkill`) — 264-Case History & Stats
-- **Used ACTIVELY in**: Phase 0 (mandatory initial routing), Phase 2/3 (technique counterexamples before trying new tricks, auto-injected into `brainstorm_codex.sh`), every `>= 2` consecutive no-gain / Pivot, and Phase 4 (`lb_noise.py` & `submission_guard.py`).
+- **Used ACTIVELY as Inspiration & Pitfall-Check (NEVER Copy Blindly!)**: Phase 0 initial routing, Phase 2/3 technique counterexamples (auto-injected into `brainstorm_codex.sh`), stalled pivots (`consecutive_no_gain >= 2`), and Phase 4 (`lb_noise.py` & `submission_guard.py`). Always evaluate retrieved analogies critically against THIS competition's actual data & metric — discard anything that doesn't fit!
 - **Preferred 1-Command Bridge (Zero CLI Friction — USE THIS FIRST!)**:
   ```bash
   # Phase 0 initial routing (runs recommend.py + case_search.py --deep + gm_claim_search.py --strict-units 2)
